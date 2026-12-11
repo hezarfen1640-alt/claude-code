@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <title>T10X V8 sanal egzoz</title>
-<meta name="claude:search" content="A phone web app that plays a synthesized V8 supercar exhaust sound for an electric SUV, driven by the phone's motion sensors, GPS and optionally the camera reading the dashboard. It shows a rev counter and a speedometer dial on a dark cockpit-style screen, with a power bar, start button and a hold-to-drive garage pedal for trying the sound while parked.">
+<meta name="claude:search" content="A phone web app that plays a synthesized V8 supercar exhaust sound for an electric SUV, driven by the phone's motion sensors and GPS. It shows a rev counter and a speedometer dial on a dark cockpit-style screen, with a power bar, start button and a hold-to-drive garage pedal for trying the sound while parked.">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -49,7 +49,9 @@ h1 small{font-weight:400;color:var(--mute);font-size:14px;margin-left:6px}
 .track b{position:absolute;top:0;bottom:0;right:82%;width:0;background:var(--cyan);border-radius:7px 0 0 7px}
 .track::after{content:"";position:absolute;left:18%;top:-2px;bottom:-2px;width:2px;background:var(--mute)}
 .power output{font-variant-numeric:tabular-nums;min-width:4ch;text-align:right;color:var(--ink)}
-.controls{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(0,1fr);gap:10px}
+.controls{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:10px}
+.set{display:grid;grid-template-columns:auto minmax(0,1fr) 5.5em;gap:10px;align-items:center;margin-top:10px}
+.set output{text-align:right;color:var(--ink);font-variant-numeric:tabular-nums}
 button{font:inherit;font-weight:600;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:14px;min-height:52px;padding:8px 12px;cursor:pointer}
 button:focus-visible,input:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
 button[aria-pressed=true]{border-color:var(--cyan);color:var(--cyan)}
@@ -78,20 +80,12 @@ details summary{cursor:pointer;color:var(--ink);font-weight:600;min-height:28px}
 details ul{margin:8px 0 0;padding-left:18px}
 dl.spec{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 14px;margin:8px 0 0}
 dl.spec dt{color:var(--mute)}dl.spec dd{margin:0;color:var(--ink);font-variant-numeric:tabular-nums}
-.cam{position:fixed;inset:0;z-index:10;background:#000;display:none;flex-direction:column}
-.cam.show{display:flex}
-.cam .view{position:relative;flex:1}
-.cam video,.cam canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
-.cam canvas{touch-action:none}
-.cam .bar{display:flex;gap:8px;flex-wrap:wrap;padding:10px max(10px,env(safe-area-inset-left)) calc(10px + env(safe-area-inset-bottom));background:#0b0d10}
-.cam .bar p{flex:1 1 100%;margin:0;font-size:14px;color:var(--mute)}
-.cam .bar button{flex:1 1 120px}
 @media (orientation:landscape) and (max-height:560px){
   .app{gap:8px;padding-top:6px}
   .dial{max-height:70vh}
   .note{display:none}
 }
-@media (max-width:420px){.controls{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}#start{grid-column:1/-1}}
+@media (max-width:420px){.controls{grid-template-columns:minmax(0,1fr)}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -102,7 +96,6 @@ dl.spec dt{color:var(--mute)}dl.spec dd{margin:0;color:var(--ink);font-variant-n
     <div class="chips" aria-live="polite">
       <span class="chip" id="cGps">GPS kapalı</span>
       <span class="chip" id="cImu">Sensör kapalı</span>
-      <span class="chip" id="cCam">Kamera kapalı</span>
     </div>
   </header>
 
@@ -119,7 +112,6 @@ dl.spec dt{color:var(--mute)}dl.spec dd{margin:0;color:var(--ink);font-variant-n
 
   <div class="controls">
     <button id="start" type="button">Motoru çalıştır</button>
-    <button id="camBtn" type="button">Kamera</button>
     <div class="seg" role="group" aria-label="Mod">
       <button id="mDrive" type="button" aria-pressed="true">Sürüş</button>
       <button id="mGarage" type="button" aria-pressed="false">Garaj</button>
@@ -146,29 +138,16 @@ dl.spec dt{color:var(--mute)}dl.spec dd{margin:0;color:var(--ink);font-variant-n
   <details>
     <summary>Nasıl çalışır, ayarlar ve araç verisi</summary>
     <ul>
-      <li>Hız: ivmeölçer 60 Hz ile hızı anlık hesaplar, GPS (ve açıksa kamera) bunu Kalman filtresiyle düzeltir.</li>
-      <li>Gaz: aracın ivmesi, kütle, hava ve yuvarlanma direnciyle motor yüküne çevrilir; kamerada güç barı okunursa doğrudan o kullanılır.</li>
+      <li>Hız: ivmeölçer saniyede 60 kez hızı hesaplar, GPS bunu Kalman filtresiyle düzeltir. Telefonun tutucudaki yönü ilk hızlanmalarda kendiliğinden öğrenilir; kamera ya da kurulum gerekmez.</li>
+      <li>Gaz: aracın ivmesi; kütle, hava ve yuvarlanma direnciyle motor yüküne çevrilir. İvmedeki ani değişim 70 ms önceden yakalanır, gaza basınca ses hemen kalkar.</li>
       <li>Ses: vitessiz tek uzun vites, 850 rpm rölanti, 8000 rpm kesici. 185 km/s'de kesiciye dayanır. Gaz kesince ralli tipi patlama serileri gelir; şiddeti “Patlama” ayarıyla değişir (0 = kapalı).</li>
       <li>Patlama sesleri gerçek kayıtlardır (Freesound, CC0 kamu malı): modusmogulus “Car Antilag”, Pól “Engine Backfire”, craigsmith “Car backfires”, CeebFrack “BACKFIRE”.</li>
-      <li>Kamera: kadranın orta bölümünü ekrana sığdır. Mavi kutuyu ortadaki hız rakamlarına, turuncu kutuyu sağdaki kavisli GÜÇ / ŞARJ barına oturt (köşeden boyutlandır). Beyaz kesikli çizgi barın sıfır noktası, sürükleyerek ayarlanır: üstü güç, altı şarj.</li>
+      <li>Gösterge farkı: araç göstergeleri gerçek hızdan biraz fazla gösterir. Sabit hızda giderken (yolcu baksın) telefondaki hız göstergeyle aynı olana kadar aşağıdaki ayarı artır.</li>
       <li>Bluetooth ile araç hoparlörüne verirsen 150-250 ms gecikme olabilir; telefon hoparlörü ya da kablo en hızlısıdır.</li>
     </ul>
+    <label class="set">Gösterge farkı <input id="kAdj" type="range" min="0" max="80" step="5" value="0" aria-label="Göstergeye göre hız düzeltmesi"><output id="kOut">+0 %</output></label>
     <dl class="spec" id="spec"></dl>
   </details>
-</div>
-
-<div class="cam" id="cam" aria-label="Kamera kalibrasyonu">
-  <div class="view">
-    <video id="video" playsinline muted></video>
-    <canvas id="overlay"></canvas>
-  </div>
-  <div class="bar">
-    <p id="camMsg">Mavi kutu: ortadaki hız rakamları. Turuncu kutu: sağdaki GÜÇ / ŞARJ yayı, beyaz çizgi sıfır noktası. Kutuyu sürükle, sağ alt köşeden boyutlandır.</p>
-    <button id="barZero" type="button">Sıfırı bul (araç dururken)</button>
-    <button id="barFlip" type="button">Bar yönünü çevir</button>
-    <button id="camOff" type="button">Kamerayı kapat</button>
-    <button id="camHide" type="button">Göstergelere dön</button>
-  </div>
 </div>
 
 <script type="module" src="js/app.js"></script>

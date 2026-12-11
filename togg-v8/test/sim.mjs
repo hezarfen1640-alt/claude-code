@@ -2,7 +2,6 @@
 import { SPEC, simulateAccel, estimateLoad, VirtualEngine } from '../js/vehicle.js';
 import { SpeedFusion, AxisLearner } from '../js/fusion.js';
 import { EngineDSP } from '../js/engine-dsp.js';
-import { analyzeArc } from '../js/camera.js';
 import { slicePops } from '../js/pops.js';
 import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 
@@ -154,25 +153,7 @@ const check = (name, ok, info) => {
   }
 }
 
-// 4) Togg GÜÇ / ŞARJ yayı okuma (sentetik profiller)
-{
-  const N = 120, z = 60;
-  const og = new Float32Array(N);
-  for (let i = z + 1; i <= z + 13; i++) og[i] = 0.75; // fotoğraftaki gibi küçük turuncu parça
-  const p1 = analyzeArc(og, null, 0.5);
-  check('güç barı küçük güç', Math.abs(p1 - 0.22) < 0.03, p1.toFixed(3));
-  const td = new Float32Array(N);
-  for (let i = z - 24; i <= z; i++) td[i] = 0.4;
-  const p2 = analyzeArc(new Float32Array(N), td, 0.5);
-  check('şarj (rejen) okuma', Math.abs(p2 + 0.4) < 0.03, p2.toFixed(3));
-  const p3 = analyzeArc(new Float32Array(N), new Float32Array(N), 0.5);
-  check('boş bar', p3 === 0, String(p3));
-  const far = new Float32Array(N);
-  for (let i = 5; i <= 12; i++) far[i] = 0.8; // sıfırdan uzak turuncu leke (yazı/ikon)
-  check('uzak leke yok sayılır', analyzeArc(far, null, 0.5) === 0, '0');
-}
-
-// 5) Gerçek kayıttan patlama ayıklama (sentetik "kayıt": gürültü + 6 patlama)
+// 4) Gerçek kayıttan patlama ayıklama (sentetik "kayıt": gürültü + 6 patlama)
 {
   const sr = 48000, n = sr * 3;
   const x = new Float32Array(n);
@@ -205,7 +186,7 @@ const check = (name, ok, info) => {
   check('kayıtlı patlamalar çalınıyor', d.popCount >= 8 && peak < 1 && L.every(Number.isFinite), `${d.popCount} patlama / 1,5 sn, tepe ${peak.toFixed(2)}`);
 }
 
-// 6) Varsayılan gerçek patlama kütüphanesi (sounds/pops.wav + pops.json)
+// 5) Varsayılan gerçek patlama kütüphanesi (sounds/pops.wav + pops.json)
 {
   const ix = JSON.parse(readFileSync(new URL('../sounds/pops.json', import.meta.url)));
   const wav = readFileSync(new URL('../sounds/pops.wav', import.meta.url));

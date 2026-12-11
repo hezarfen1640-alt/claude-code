@@ -1,7 +1,6 @@
 import { SPEC, ENGINE, estimateLoad, simulateAccel, VirtualEngine, maxTractiveForce } from './vehicle.js';
 import { SpeedFusion, AxisLearner, GradeEstimator, haversine } from './fusion.js';
 import { EngineAudio } from './audio.js';
-import { ClusterCamera } from './camera.js';
 import { mixdown, slicePops, saveFile, loadFile } from './pops.js';
 
 const $ = (id) => document.getElementById(id);
@@ -26,9 +25,9 @@ const S = {
   gps: null,              // {t, v, acc}
   aGps: 0,
   lastPos: null,
-  cam: null,              // {t, kmh}
-  bar: null,              // {t, fill}
-  k: 1,                   // gösterge / gerçek hız oranı (kameradan öğrenilir)
+  k: 1,                   // gösterge / gerçek hız oranı (ayardan)
+  aPrev: 0,
+  jerk: 0,                // ivme değişim hızı (gaz tepkisi için ileri tahmin)
   thr: 0,                 // garaj pedalı
   gv: 0,                  // garaj hızı m/s
   load: 0,
@@ -39,7 +38,6 @@ const S = {
   vol: 0.8,
   pops: 0.85,
   geoId: null,
-  stillSince: 0,
 };
 
 try {
@@ -49,6 +47,10 @@ try {
 try {
   const v = parseFloat(localStorage.getItem('togg-v8-pops'));
   if (v >= 0 && v <= 1) S.pops = v;
+} catch (_) {}
+try {
+  const v = parseFloat(localStorage.getItem('togg-v8-k'));
+  if (v >= 1 && v <= 1.1) S.k = v;
 } catch (_) {}
 $('vol').value = Math.round(S.vol * 100);
 $('pops').value = Math.round(S.pops * 100);
@@ -69,7 +71,11 @@ function msg(t, err = false) {
   m.textContent = t;
   m.classList.toggle('err', err);
 }
+const chipState = {};
 function chip(id, text, cls = '') {
+  const key = text + '|' + cls;
+  if (chipState[id] === key) return; // her karede DOM'a dokunma
+  chipState[id] = key;
   const c = $(id);
   c.textContent = text;
   c.className = 'chip ' + cls;
@@ -103,6 +109,12 @@ function onMotion(e) {
   // ~4 Hz alçak geçiren (titreşim/yol pürüzü)
   const kf = dt > 0 ? 1 - Math.exp(-dt / 0.04) : 1;
   S.aF += (af - S.aF) * kf;
+  // ivme değişim hızı: gaza basma / bırakma anını süzgeç gecikmesinden önce yakalar
+  if (dt > 0 && dt < 0.2) {
+    const j = clamp((S.aF - S.aPrev) / dt, -40, 40);
+    S.jerk += (j - S.jerk) * (1 - Math.exp(-dt / 0.06));
+  }
+  S.aPrev = S.aF;
 
   // durağanlık: 1 sn boyunca çok düşük titreşim + GPS yavaş
   const mag = Math.hypot(lin[0], lin[1], lin[2]);
@@ -117,8 +129,7 @@ function isStationary(t) {
   const n = S.still.length;
   const sd = Math.sqrt(Math.max(0, m2 / n - (m / n) ** 2));
   const gpsSlow = S.gps && t - S.gps.t < 3 ? S.gps.v < 0.6 : true;
-  const camZero = S.cam && t - S.cam.t < 2 ? S.cam.kmh === 0 : true;
-  return sd < 0.06 && m / n < 0.18 && gpsSlow && camZero && fusion.v < 2;
+  return sd < 0.06 && m / n < 0.18 && gpsSlow && fusion.v < 2;
 }
 
 // ---------- GPS ----------
@@ -154,51 +165,22 @@ function onPos(p) {
 
 function onGeoErr(err) {
   chip('cGps', 'GPS izni yok', 'warn');
-  msg('Konum izni verilmedi: hız yalnızca sensör/kamera ile tahmin edilir. ' + (err.message || ''), true);
+  msg('Konum izni verilmedi: hız yalnızca ivmeölçerle tahmin edilir, zamanla kayabilir. ' + (err.message || ''), true);
 }
 
-// ---------- kamera ----------
-const cam = new ClusterCamera($('video'), $('overlay'), {
-  onSpeed(kmh, tCap) {
-    S.cam = { t: tCap, kmh };
-    if (S.mode !== 'drive') return;
-    // gösterge/gerçek hız oranını öğren (GPS taze ve hız yeterliyse)
-    const vTrue = fusion.vAt(tCap) * 3.6;
-    if (S.gps && tCap - S.gps.t < 2 && vTrue > 30 && kmh > 30) {
-      S.k += (clamp(kmh / vTrue, 0.95, 1.1) - S.k) * 0.05;
-    }
-    fusion.update(kmh / 3.6 / S.k, 0.3, tCap - 0.05);
-    chip('cCam', `Kamera ${kmh} km/s`, 'ok');
-  },
-  onBar(fill, t) {
-    S.bar = { t, fill };
-  },
-  onStatus(t) {
-    $('camMsg').textContent = t;
-  },
-});
-
-$('camBtn').onclick = async () => {
-  $('cam').classList.add('show');
-  if (cam.running) return;
-  try {
-    await cam.start();
-    chip('cCam', 'Kamera açık', 'ok');
-  } catch (e) {
-    $('cam').classList.remove('show');
-    chip('cCam', 'Kamera izni yok', 'warn');
-    msg('Kamera açılamadı: ' + e.message, true);
-  }
+// ---------- gösterge farkı ----------
+// Araç göstergeleri gerçek hızdan biraz yüksek gösterir; telefondaki hız ve
+// 185 km/s kesicisi göstergeyle aynı olsun diye kullanıcı ayarlar.
+function showK() {
+  $('kOut').textContent = `+${((S.k - 1) * 100).toFixed(1).replace('.', ',')} %`;
+}
+$('kAdj').value = Math.round((S.k - 1) * 1000);
+showK();
+$('kAdj').oninput = (e) => {
+  S.k = 1 + e.target.value / 1000;
+  showK();
+  try { localStorage.setItem('togg-v8-k', String(S.k)); } catch (_) {}
 };
-$('camHide').onclick = () => $('cam').classList.remove('show');
-$('camOff').onclick = () => {
-  cam.stop();
-  S.cam = S.bar = null;
-  $('cam').classList.remove('show');
-  chip('cCam', 'Kamera kapalı');
-};
-$('barZero').onclick = () => cam.calibrateBar();
-$('barFlip').onclick = () => cam.flipBar();
 
 // ---------- başlat / durdur ----------
 async function requestSensors() {
@@ -397,22 +379,13 @@ function tick() {
     if (!imuLive) fusion.predict(S.aGps, dt, t); // ivmeölçer yoksa GPS türevi
     if (imuLive && isStationary(t)) {
       fusion.zeroVelocity();
-      if (!S.stillSince) S.stillSince = t;
-      if (cam.running && t - S.stillSince > 2 && t - S.stillSince < 2.1) cam.calibrateBar();
-    } else S.stillSince = 0;
+    }
 
     const v = fusion.v;
-    const aUse = imuLive ? S.aF - fusion.b : S.aGps;
-    let imuLoad = estimateLoad(aUse, v, grade.grade);
-    if (v < 0.5 && aUse < 0.4) imuLoad = 0;
-    load = imuLoad;
-    if (S.bar && t - S.bar.t < 0.6) {
-      // Togg GÜÇ/ŞARJ barı: + güç, - şarj (rejen)
-      const c = S.bar.fill;
-      if (c > 0.02) load = 0.65 * c + 0.35 * clamp(imuLoad, 0, 1);
-      else if (c < -0.02) load = Math.min(c, imuLoad, 0);
-      else load = Math.min(imuLoad, 0.05);
-    }
+    // 70 ms ileri tahmin: süzgeç gecikmesini telafi eder, gaz tepkisi keskinleşir
+    const aUse = imuLive ? S.aF - fusion.b + clamp(S.jerk, -15, 15) * 0.07 : S.aGps;
+    load = estimateLoad(aUse, v, grade.grade);
+    if (v < 0.5 && aUse < 0.4) load = 0;
     kmh = v * 3.6 * S.k;
   }
 
@@ -438,41 +411,32 @@ function tick() {
 }
 
 // ---------- göstergeler ----------
-function dial(cv, o) {
-  const dpr = window.devicePixelRatio || 1;
-  const W = cv.clientWidth;
-  if (!W) return;
-  if (cv.width !== Math.round(W * dpr)) {
-    cv.width = Math.round(W * dpr);
-    cv.height = Math.round(W * dpr);
-  }
-  const c = cv.getContext('2d');
-  c.setTransform(dpr, 0, 0, dpr, 0, 0);
-  c.clearRect(0, 0, W, W);
+// Sabit kısım (zemin, çentikler, rakamlar) boyut değişince bir kez çizilir;
+// her karede yalnız değer yayı, ibre ve dijital değer çizilir.
+const DPR = Math.min(window.devicePixelRatio || 1, 2);
+const dialCache = new WeakMap();
+
+function dialBase(W, o) {
+  const off = document.createElement('canvas');
+  off.width = off.height = Math.round(W * DPR);
+  const c = off.getContext('2d');
+  c.setTransform(DPR, 0, 0, DPR, 0, 0);
   const cx = W / 2, cy = W / 2, R = W / 2 - 4;
   const a0 = Math.PI * 0.75, sweep = Math.PI * 1.5;
   const ang = (v) => a0 + sweep * clamp(v / o.max, 0, 1);
-
   const bg = c.createRadialGradient(cx, cy * 0.8, R * 0.1, cx, cy, R);
   bg.addColorStop(0, '#191e24');
   bg.addColorStop(1, '#0d1013');
   c.fillStyle = bg;
   c.beginPath(); c.arc(cx, cy, R, 0, Math.PI * 2); c.fill();
   c.strokeStyle = '#232a31'; c.lineWidth = 2; c.stroke();
-
   if (o.red != null) {
     c.strokeStyle = 'rgba(255,59,59,.85)';
     c.lineWidth = R * 0.06;
     c.beginPath(); c.arc(cx, cy, R * 0.9, ang(o.red), ang(o.max)); c.stroke();
   }
-  // değer yayı
-  c.strokeStyle = o.color;
-  c.lineWidth = R * 0.025;
-  c.globalAlpha = 0.9;
-  c.beginPath(); c.arc(cx, cy, R * 0.97, a0, ang(o.value)); c.stroke();
-  c.globalAlpha = 1;
-
-  // çentikler
+  c.font = `600 ${Math.round(R * 0.11)}px "Saira Semi Condensed", system-ui, sans-serif`;
+  c.textAlign = 'center'; c.textBaseline = 'middle';
   for (let v = 0; v <= o.max + 1e-6; v += o.minor) {
     const major = Math.abs(v / o.major - Math.round(v / o.major)) < 1e-6;
     const a = ang(v), ca = Math.cos(a), sa = Math.sin(a);
@@ -482,17 +446,44 @@ function dial(cv, o) {
     c.beginPath(); c.moveTo(cx + ca * r0, cy + sa * r0); c.lineTo(cx + ca * r1, cy + sa * r1); c.stroke();
     if (major && (v / o.major) % (o.labelEvery || 1) === 0) {
       c.fillStyle = o.red != null && v >= o.red ? '#ff6b6b' : '#c9d1d9';
-      c.font = `600 ${Math.round(R * 0.11)}px "Saira Semi Condensed", system-ui, sans-serif`;
-      c.textAlign = 'center'; c.textBaseline = 'middle';
       c.fillText(o.label(v), cx + ca * R * 0.67, cy + sa * R * 0.67);
     }
   }
+  return off;
+}
 
-  // ibre
-  const a = ang(o.value);
+function dial(cv, o) {
+  const W = cv.clientWidth;
+  if (!W) return;
+  const px = Math.round(W * DPR);
+  let cache = dialCache.get(cv);
+  // web yazı tipi geç yüklenirse rakamlar doğru yazı tipiyle yeniden çizilsin
+  const fontsReady = !document.fonts || document.fonts.status === 'loaded';
+  if (!cache || cache.px !== px || cache.fonts !== fontsReady) {
+    cv.width = cv.height = px;
+    cache = { px, fonts: fontsReady, base: dialBase(W, o), last: '' };
+    dialCache.set(cv, cache);
+  }
+  // değer değişmediyse hiç çizme
+  const key = `${o.value.toFixed(o.max > 1000 ? 0 : 1)}|${o.digital}|${o.unit}|${o.flash}`;
+  if (key === cache.last) return;
+  cache.last = key;
+
+  const c = cv.getContext('2d');
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.clearRect(0, 0, px, px);
+  c.drawImage(cache.base, 0, 0);
+  c.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const cx = W / 2, cy = W / 2, R = W / 2 - 4;
+  const a0 = Math.PI * 0.75, sweep = Math.PI * 1.5;
+  const a = a0 + sweep * clamp(o.value / o.max, 0, 1);
+
+  c.strokeStyle = o.color;
+  c.lineWidth = R * 0.025;
+  c.beginPath(); c.arc(cx, cy, R * 0.97, a0, a); c.stroke();
+
   c.save();
   c.translate(cx, cy); c.rotate(a);
-  c.shadowColor = 'rgba(255,59,59,.6)'; c.shadowBlur = R * 0.05;
   c.fillStyle = '#ff3b3b';
   c.beginPath();
   c.moveTo(-R * 0.12, -R * 0.018); c.lineTo(R * 0.9, -R * 0.006); c.lineTo(R * 0.9, R * 0.006); c.lineTo(-R * 0.12, R * 0.018);
@@ -502,7 +493,6 @@ function dial(cv, o) {
   c.beginPath(); c.arc(cx, cy, R * 0.09, 0, Math.PI * 2); c.fill();
   c.strokeStyle = '#39424c'; c.lineWidth = 2; c.stroke();
 
-  // dijital değer
   c.textAlign = 'center'; c.textBaseline = 'alphabetic';
   c.fillStyle = o.flash ? '#ff3b3b' : '#eef2f5';
   c.font = `800 ${Math.round(R * 0.3)}px "Saira Semi Condensed", system-ui, sans-serif`;
@@ -512,6 +502,7 @@ function dial(cv, o) {
   c.fillText(o.unit, cx, cy + R * 0.68);
 }
 
+let lastBar = '';
 function draw() {
   const flash = S.limiter && Math.floor(now() * 8) % 2 === 0;
   dial($('rpmDial'), {
@@ -528,9 +519,12 @@ function draw() {
   // motor mili gücü (160 kW tepe); tekerdeki güç bunun ~%97'si
   const pk = Math.abs(S.load) * (maxTractiveForce(v) * Math.max(v, 0.5)) / SPEC.driveEff / 1000;
   const pw = clamp(S.load, 0, 1), rg = clamp(-S.load, 0, 1);
+  const kw = Math.round(Math.min(pk, SPEC.powerW / 1000));
+  const bar = `${(pw * 82).toFixed(1)}|${(rg * 18).toFixed(1)}|${kw}|${S.load >= 0}|${S.thr.toFixed(2)}`;
+  if (bar === lastBar) return; // değişmediyse DOM'a dokunma
+  lastBar = bar;
   $('powFill').style.width = pw * 82 + '%';
   $('regenFill').style.width = rg * 18 + '%';
-  const kw = Math.round(Math.min(pk, SPEC.powerW / 1000));
   $('powTxt').textContent = S.load >= 0 ? `${kw} kW` : `şarj ${kw} kW`;
   $('pedalFill').style.height = S.thr * 100 + '%';
 }

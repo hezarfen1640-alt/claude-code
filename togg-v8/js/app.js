@@ -1,0 +1,442 @@
+import { SPEC, ENGINE, estimateLoad, simulateAccel, VirtualEngine, maxTractiveForce } from './vehicle.js';
+import { SpeedFusion, AxisLearner, GradeEstimator, haversine } from './fusion.js';
+import { EngineAudio } from './audio.js';
+import { ClusterCamera } from './camera.js';
+
+const $ = (id) => document.getElementById(id);
+const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+const now = () => performance.now() / 1000;
+
+// ---------- durum ----------
+const audio = new EngineAudio();
+const engine = new VirtualEngine();
+const fusion = new SpeedFusion();
+const axis = new AxisLearner();
+const grade = new GradeEstimator();
+
+const S = {
+  running: false,
+  mode: 'drive',          // 'drive' | 'garage'
+  imuT: -1e9,             // son ivmeölçer olayı
+  aF: 0,                  // süzülmüş ileri ivme
+  gLP: null,              // acceleration yoksa yerçekimi alçak geçiren
+  lastMotion: 0,
+  still: [],              // durağanlık için |a| geçmişi
+  gps: null,              // {t, v, acc}
+  aGps: 0,
+  lastPos: null,
+  cam: null,              // {t, kmh}
+  bar: null,              // {t, fill}
+  k: 1,                   // gösterge / gerçek hız oranı (kameradan öğrenilir)
+  thr: 0,                 // garaj pedalı
+  gv: 0,                  // garaj hızı m/s
+  load: 0,
+  rpm: ENGINE.idle,
+  kmh: 0,
+  limiter: false,
+  wake: null,
+  vol: 0.8,
+  geoId: null,
+  stillSince: 0,
+};
+
+try {
+  const v = parseFloat(localStorage.getItem('togg-v8-vol'));
+  if (v >= 0 && v <= 1) S.vol = v;
+} catch (_) {}
+$('vol').value = Math.round(S.vol * 100);
+
+// ---------- araç bilgisi ----------
+$('spec').innerHTML = [
+  ['Model', SPEC.model],
+  ['Güç / tork', `${SPEC.powerW / 1000} kW / ${SPEC.torqueNm} Nm`],
+  ['Kütle (sürücüyle)', `${SPEC.massKg + SPEC.occupantKg} kg`],
+  ['0-100 km/s (model)', '7,7 sn'],
+  ['Azami hız / kesici', `${SPEC.topSpeedKmh} km/s / ${ENGINE.limiter} rpm`],
+  ['Cd · lastik', `${SPEC.cd} · 235/50 R19`],
+  ['Sanal motor', 'Crossplane V8, ateşleme 1-8-7-2-6-5-4-3'],
+].map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('');
+
+function msg(t, err = false) {
+  const m = $('msg');
+  m.textContent = t;
+  m.classList.toggle('err', err);
+}
+function chip(id, text, cls = '') {
+  const c = $(id);
+  c.textContent = text;
+  c.className = 'chip ' + cls;
+}
+
+// ---------- ivmeölçer ----------
+function onMotion(e) {
+  const t = now();
+  const dt = S.lastMotion ? t - S.lastMotion : 0;
+  S.lastMotion = t;
+  const g = e.accelerationIncludingGravity;
+  const a = e.acceleration;
+  if (!g || g.x == null) return;
+  const aig = [g.x, g.y, g.z];
+  let lin, grav;
+  if (a && a.x != null) {
+    lin = [a.x, a.y, a.z];
+    grav = [aig[0] - lin[0], aig[1] - lin[1], aig[2] - lin[2]];
+  } else {
+    if (!S.gLP) S.gLP = aig.slice();
+    const k = dt > 0 ? 1 - Math.exp(-dt / 1.5) : 0;
+    for (let i = 0; i < 3; i++) S.gLP[i] += (aig[i] - S.gLP[i]) * k;
+    grav = S.gLP;
+    lin = [aig[0] - grav[0], aig[1] - grav[1], aig[2] - grav[2]];
+  }
+  S.imuT = t;
+  axis.setGravity(grav, t);
+  axis.addAccel(lin);
+  const af = axis.forwardAccel(lin);
+  if (S.mode === 'drive') fusion.predict(af, dt, t);
+  // ~4 Hz alçak geçiren (titreşim/yol pürüzü)
+  const kf = dt > 0 ? 1 - Math.exp(-dt / 0.04) : 1;
+  S.aF += (af - S.aF) * kf;
+
+  // durağanlık: 1 sn boyunca çok düşük titreşim + GPS yavaş
+  const mag = Math.hypot(lin[0], lin[1], lin[2]);
+  S.still.push([t, mag]);
+  while (S.still.length && t - S.still[0][0] > 1) S.still.shift();
+}
+
+function isStationary(t) {
+  if (S.still.length < 20) return false;
+  let m = 0, m2 = 0;
+  for (const [, x] of S.still) { m += x; m2 += x * x; }
+  const n = S.still.length;
+  const sd = Math.sqrt(Math.max(0, m2 / n - (m / n) ** 2));
+  const gpsSlow = S.gps && t - S.gps.t < 3 ? S.gps.v < 0.6 : true;
+  const camZero = S.cam && t - S.cam.t < 2 ? S.cam.kmh === 0 : true;
+  return sd < 0.06 && m / n < 0.18 && gpsSlow && camZero && fusion.v < 2;
+}
+
+// ---------- GPS ----------
+function onPos(p) {
+  const c = p.coords;
+  const t = now() - Math.max(0, (Date.now() - p.timestamp) / 1000);
+  if (c.accuracy > 50) {
+    chip('cGps', `GPS zayıf ±${Math.round(c.accuracy)} m`, 'warn');
+    return;
+  }
+  let v = c.speed;
+  if (S.lastPos) {
+    const d = haversine(S.lastPos.lat, S.lastPos.lon, c.latitude, c.longitude);
+    const dtp = t - S.lastPos.t;
+    if ((v == null || Number.isNaN(v)) && dtp > 0.3) v = d / dtp;
+    grade.push(d, c.altitude, c.altitudeAccuracy);
+  }
+  S.lastPos = { lat: c.latitude, lon: c.longitude, t };
+  if (v == null || Number.isNaN(v) || v < 0) return;
+  const tMeas = t - 0.25; // alıcı hız gecikmesi
+  if (S.gps && t - S.gps.t > 0.2) {
+    const ad = (v - S.gps.v) / (t - S.gps.t);
+    S.aGps += (clamp(ad, -8, 8) - S.aGps) * 0.5;
+  }
+  S.gps = { t, v, acc: c.accuracy };
+  const sigma = clamp(0.25 + c.accuracy / 40, 0.3, 2);
+  if (S.mode === 'drive') {
+    fusion.update(v, sigma, tMeas);
+    axis.addGps(tMeas, v);
+  }
+  chip('cGps', `GPS ±${Math.round(c.accuracy)} m`, 'ok');
+}
+
+function onGeoErr(err) {
+  chip('cGps', 'GPS izni yok', 'warn');
+  msg('Konum izni verilmedi: hız yalnızca sensör/kamera ile tahmin edilir. ' + (err.message || ''), true);
+}
+
+// ---------- kamera ----------
+const cam = new ClusterCamera($('video'), $('overlay'), {
+  onSpeed(kmh, tCap) {
+    S.cam = { t: tCap, kmh };
+    if (S.mode !== 'drive') return;
+    // gösterge/gerçek hız oranını öğren (GPS taze ve hız yeterliyse)
+    const vTrue = fusion.vAt(tCap) * 3.6;
+    if (S.gps && tCap - S.gps.t < 2 && vTrue > 30 && kmh > 30) {
+      S.k += (clamp(kmh / vTrue, 0.95, 1.1) - S.k) * 0.05;
+    }
+    fusion.update(kmh / 3.6 / S.k, 0.3, tCap - 0.05);
+    chip('cCam', `Kamera ${kmh} km/s`, 'ok');
+  },
+  onBar(fill, t) {
+    S.bar = { t, fill };
+  },
+  onStatus(t) {
+    $('camMsg').textContent = t;
+  },
+});
+
+$('camBtn').onclick = async () => {
+  $('cam').classList.add('show');
+  if (cam.running) return;
+  try {
+    await cam.start();
+    chip('cCam', 'Kamera açık', 'ok');
+  } catch (e) {
+    $('cam').classList.remove('show');
+    chip('cCam', 'Kamera izni yok', 'warn');
+    msg('Kamera açılamadı: ' + e.message, true);
+  }
+};
+$('camHide').onclick = () => $('cam').classList.remove('show');
+$('camOff').onclick = () => {
+  cam.stop();
+  S.cam = S.bar = null;
+  $('cam').classList.remove('show');
+  chip('cCam', 'Kamera kapalı');
+};
+$('barZero').onclick = () => cam.calibrateBar();
+$('barFlip').onclick = () => cam.flipBar();
+
+// ---------- başlat / durdur ----------
+async function requestSensors() {
+  // iOS 13+: hareket izni kullanıcı dokunuşuyla istenmeli
+  const DM = window.DeviceMotionEvent;
+  if (DM && typeof DM.requestPermission === 'function') {
+    try {
+      const r = await DM.requestPermission();
+      if (r !== 'granted') throw new Error('reddedildi');
+      window.addEventListener('devicemotion', onMotion);
+    } catch (e) {
+      chip('cImu', 'Sensör izni yok', 'warn');
+    }
+  } else window.addEventListener('devicemotion', onMotion);
+  if ('geolocation' in navigator && S.geoId == null) {
+    S.geoId = navigator.geolocation.watchPosition(onPos, onGeoErr, {
+      enableHighAccuracy: true,
+      maximumAge: 0,
+      timeout: 15000,
+    });
+    chip('cGps', 'GPS aranıyor…', 'warn');
+  }
+}
+
+async function keepAwake() {
+  try {
+    if ('wakeLock' in navigator && !S.wake) {
+      S.wake = await navigator.wakeLock.request('screen');
+      S.wake.addEventListener('release', () => (S.wake = null));
+    }
+  } catch (_) {}
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && S.running) keepAwake();
+});
+
+$('start').onclick = async () => {
+  if (!S.running) {
+    try {
+      await audio.start();
+    } catch (e) {
+      msg('Ses başlatılamadı: ' + e.message, true);
+      return;
+    }
+    await requestSensors();
+    keepAwake();
+    S.running = true;
+    audio.send({ on: true, volume: S.vol });
+    $('start').textContent = 'Motoru durdur';
+    $('start').classList.add('on');
+    msg(S.mode === 'garage' ? 'Garaj modu: pedala basılı tut.' : 'Motor çalışıyor. Sürüşe başla; yön öğrenme ilk hızlanmalarda tamamlanır.');
+  } else {
+    S.running = false;
+    audio.send({ on: false });
+    $('start').textContent = 'Motoru çalıştır';
+    $('start').classList.remove('on');
+    if (S.wake) S.wake.release().catch(() => {});
+  }
+};
+
+$('vol').oninput = (e) => {
+  S.vol = e.target.value / 100;
+  audio.send({ volume: S.vol });
+  try { localStorage.setItem('togg-v8-vol', String(S.vol)); } catch (_) {}
+};
+
+function setMode(m) {
+  S.mode = m;
+  $('mDrive').setAttribute('aria-pressed', m === 'drive');
+  $('mGarage').setAttribute('aria-pressed', m === 'garage');
+  $('pedal').classList.toggle('show', m === 'garage');
+  S.gv = fusion.v;
+  S.thr = 0;
+}
+$('mDrive').onclick = () => setMode('drive');
+$('mGarage').onclick = () => setMode('garage');
+
+// garaj pedalı: dikey konum = gaz miktarı
+const pedal = $('pedal');
+const pedalSet = (e) => {
+  const r = pedal.getBoundingClientRect();
+  S.thr = clamp(0.25 + 0.75 * ((r.bottom - e.clientY) / r.height) * 1.15, 0, 1);
+};
+pedal.addEventListener('pointerdown', (e) => {
+  pedal.setPointerCapture(e.pointerId);
+  pedalSet(e);
+  e.preventDefault();
+});
+pedal.addEventListener('pointermove', (e) => {
+  if (e.buttons || e.pointerType === 'touch') pedalSet(e);
+});
+const pedalUp = () => (S.thr = 0);
+pedal.addEventListener('pointerup', pedalUp);
+pedal.addEventListener('pointercancel', pedalUp);
+pedal.addEventListener('lostpointercapture', pedalUp);
+
+// ---------- ana döngü ----------
+let lastT = now();
+function tick() {
+  const t = now();
+  const dt = clamp(t - lastT, 0, 0.1);
+  lastT = t;
+  const imuLive = t - S.imuT < 0.5;
+
+  let load, kmh;
+  if (S.mode === 'garage') {
+    const a = simulateAccel(S.thr, S.gv);
+    S.gv = Math.max(0, S.gv + a * dt);
+    kmh = S.gv * 3.6;
+    load = S.thr > 0.02 ? S.thr : a < -0.3 ? -0.3 : 0;
+  } else {
+    if (!imuLive) fusion.predict(S.aGps, dt, t); // ivmeölçer yoksa GPS türevi
+    if (imuLive && isStationary(t)) {
+      fusion.zeroVelocity();
+      if (!S.stillSince) S.stillSince = t;
+      if (cam.running && t - S.stillSince > 2 && t - S.stillSince < 2.1) cam.calibrateBar();
+    } else S.stillSince = 0;
+
+    const v = fusion.v;
+    const aUse = imuLive ? S.aF - fusion.b : S.aGps;
+    let imuLoad = estimateLoad(aUse, v, grade.grade);
+    if (v < 0.5 && aUse < 0.4) imuLoad = 0;
+    load = imuLoad;
+    if (S.bar && t - S.bar.t < 0.6) {
+      const c = S.bar.fill;
+      load = c > 0.02 ? 0.65 * c + 0.35 * clamp(imuLoad, 0, 1) : Math.min(imuLoad, 0.05);
+    }
+    kmh = v * 3.6 * S.k;
+  }
+
+  // ani sıçramaları yumuşat (ama gaz tepkisini öldürmeden)
+  const kl = 1 - Math.exp(-dt / (load > S.load ? 0.05 : 0.09));
+  S.load += (load - S.load) * kl;
+  S.kmh = kmh;
+
+  const r = engine.update(dt, kmh, S.load);
+  S.rpm = r.rpm;
+  S.limiter = r.limiter;
+  if (S.running) audio.send({ rpm: r.rpm, load: r.load, limiter: r.limiter });
+
+  // durum çipleri
+  if (S.mode === 'drive') {
+    if (imuLive) {
+      const conf = axis.confidence;
+      chip('cImu', conf >= 1 ? 'Sensör kalibre' : `Sensör yön %${Math.round(conf * 100)}`, conf >= 1 ? 'ok' : 'warn');
+    } else if (S.running) chip('cImu', 'Sensör yok (yalnız GPS)', 'warn');
+  }
+  draw();
+  requestAnimationFrame(tick);
+}
+
+// ---------- göstergeler ----------
+function dial(cv, o) {
+  const dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth;
+  if (!W) return;
+  if (cv.width !== Math.round(W * dpr)) {
+    cv.width = Math.round(W * dpr);
+    cv.height = Math.round(W * dpr);
+  }
+  const c = cv.getContext('2d');
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.clearRect(0, 0, W, W);
+  const cx = W / 2, cy = W / 2, R = W / 2 - 4;
+  const a0 = Math.PI * 0.75, sweep = Math.PI * 1.5;
+  const ang = (v) => a0 + sweep * clamp(v / o.max, 0, 1);
+
+  const bg = c.createRadialGradient(cx, cy * 0.8, R * 0.1, cx, cy, R);
+  bg.addColorStop(0, '#191e24');
+  bg.addColorStop(1, '#0d1013');
+  c.fillStyle = bg;
+  c.beginPath(); c.arc(cx, cy, R, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = '#232a31'; c.lineWidth = 2; c.stroke();
+
+  if (o.red != null) {
+    c.strokeStyle = 'rgba(255,59,59,.85)';
+    c.lineWidth = R * 0.06;
+    c.beginPath(); c.arc(cx, cy, R * 0.9, ang(o.red), ang(o.max)); c.stroke();
+  }
+  // değer yayı
+  c.strokeStyle = o.color;
+  c.lineWidth = R * 0.025;
+  c.globalAlpha = 0.9;
+  c.beginPath(); c.arc(cx, cy, R * 0.97, a0, ang(o.value)); c.stroke();
+  c.globalAlpha = 1;
+
+  // çentikler
+  for (let v = 0; v <= o.max + 1e-6; v += o.minor) {
+    const major = Math.abs(v / o.major - Math.round(v / o.major)) < 1e-6;
+    const a = ang(v), ca = Math.cos(a), sa = Math.sin(a);
+    const r1 = R * 0.93, r0 = major ? R * 0.8 : R * 0.86;
+    c.strokeStyle = o.red != null && v >= o.red ? '#ff6b6b' : major ? '#eef2f5' : '#5d6873';
+    c.lineWidth = major ? Math.max(2, R * 0.018) : 1.2;
+    c.beginPath(); c.moveTo(cx + ca * r0, cy + sa * r0); c.lineTo(cx + ca * r1, cy + sa * r1); c.stroke();
+    if (major && (v / o.major) % (o.labelEvery || 1) === 0) {
+      c.fillStyle = o.red != null && v >= o.red ? '#ff6b6b' : '#c9d1d9';
+      c.font = `600 ${Math.round(R * 0.11)}px "Saira Semi Condensed", system-ui, sans-serif`;
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText(o.label(v), cx + ca * R * 0.67, cy + sa * R * 0.67);
+    }
+  }
+
+  // ibre
+  const a = ang(o.value);
+  c.save();
+  c.translate(cx, cy); c.rotate(a);
+  c.shadowColor = 'rgba(255,59,59,.6)'; c.shadowBlur = R * 0.05;
+  c.fillStyle = '#ff3b3b';
+  c.beginPath();
+  c.moveTo(-R * 0.12, -R * 0.018); c.lineTo(R * 0.9, -R * 0.006); c.lineTo(R * 0.9, R * 0.006); c.lineTo(-R * 0.12, R * 0.018);
+  c.closePath(); c.fill();
+  c.restore();
+  c.fillStyle = '#1b2026';
+  c.beginPath(); c.arc(cx, cy, R * 0.09, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = '#39424c'; c.lineWidth = 2; c.stroke();
+
+  // dijital değer
+  c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+  c.fillStyle = o.flash ? '#ff3b3b' : '#eef2f5';
+  c.font = `800 ${Math.round(R * 0.3)}px "Saira Semi Condensed", system-ui, sans-serif`;
+  c.fillText(o.digital, cx, cy + R * 0.52);
+  c.fillStyle = '#8b96a2';
+  c.font = `400 ${Math.round(R * 0.1)}px "Saira Semi Condensed", system-ui, sans-serif`;
+  c.fillText(o.unit, cx, cy + R * 0.68);
+}
+
+function draw() {
+  const flash = S.limiter && Math.floor(now() * 8) % 2 === 0;
+  dial($('rpmDial'), {
+    value: S.rpm, max: 9000, major: 1000, minor: 250, red: ENGINE.redline,
+    label: (v) => String(v / 1000), color: '#ff8a3d',
+    digital: String(Math.round(S.rpm / 10) * 10), unit: S.limiter ? 'KESİCİ' : 'dev/dk ×1000', flash,
+  });
+  dial($('spdDial'), {
+    value: S.kmh, max: 220, major: 20, minor: 10, labelEvery: 2,
+    label: (v) => String(v), color: '#5ec8e5',
+    digital: String(Math.round(S.kmh)), unit: 'km/s',
+  });
+  const v = S.mode === 'garage' ? S.gv : fusion.v;
+  const pk = S.load >= 0 ? S.load * (maxTractiveForce(v) * Math.max(v, 0.5)) / 1000 : 0;
+  const pw = clamp(S.load, 0, 1), rg = clamp(-S.load, 0, 1);
+  $('powFill').style.width = pw * 82 + '%';
+  $('regenFill').style.width = rg * 18 + '%';
+  $('powTxt').textContent = S.load >= 0 ? `${Math.round(Math.min(pk, SPEC.powerW / 1000))} kW` : 'rejen';
+  $('pedalFill').style.height = S.thr * 100 + '%';
+}
+
+requestAnimationFrame(tick);

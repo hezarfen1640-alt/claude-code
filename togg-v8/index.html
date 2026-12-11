@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0d10">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>T10X V8 sanal egzoz</title>
+<meta name="claude:search" content="A phone web app that plays a synthesized V8 supercar exhaust sound for an electric SUV, driven by the phone's motion sensors, GPS and optionally the camera reading the dashboard. It shows a rev counter and a speedometer dial on a dark cockpit-style screen, with a power bar, start button and a hold-to-drive garage pedal for trying the sound while parked.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira+Semi+Condensed:wght@400;600;800&display=swap">
+<style>
+/*
+VOICE: bir sürücü kadranı; sakin, net, gece sürüşüne uygun.
+IDEA: aracın dijital gösterge paneli gibi davranan ikinci bir kadran.
+PICTURE: iki büyük yuvarlak gösterge (devir ve hız) ekranın yarısından fazlası.
+COLOUR and TYPE: grafit zemin, buz beyazı yazı, kırmızı kırmızı bölge ve ibre, turkuaz hız; Saira Semi Condensed.
+LAYOUT: üstte durum çipleri, ortada göstergeler, altta güç barı ve büyük kontroller.
+*/
+:root{color-scheme:dark;--bg:#0b0d10;--panel:#14181d;--line:#232a31;--ink:#eef2f5;--mute:#8b96a2;--red:#ff3b3b;--cyan:#5ec8e5;--amber:#ff8a3d;
+  font-family:"Saira Semi Condensed",system-ui,sans-serif}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font-size:16px;line-height:1.45;overflow-x:clip;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+.app{max-width:1100px;margin:0 auto;padding:10px 14px 18px;display:flex;flex-direction:column;gap:12px;min-height:100%}
+header{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+h1{font-size:20px;font-weight:800;margin:0;letter-spacing:.01em;flex:1 1 auto}
+h1 small{font-weight:400;color:var(--mute);font-size:14px;margin-left:6px}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{font-size:13px;padding:3px 9px;border-radius:99px;background:var(--panel);border:1px solid var(--line);color:var(--mute);white-space:nowrap}
+.chip.ok{color:var(--ink);border-color:#2c5d3f}
+.chip.ok::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#3ddc84;margin-right:6px;vertical-align:1px}
+.chip.warn{color:#ffd29a;border-color:#5a4220}
+.dials{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:center}
+.dial{position:relative;aspect-ratio:1;width:100%;max-height:min(46vh,520px);margin:auto}
+.dial canvas{position:absolute;inset:0;width:100%;height:100%}
+@media (max-width:640px) and (orientation:portrait){
+  .dials{grid-template-columns:minmax(0,1fr)}
+  .dial{width:min(88vw,36vh)}
+}
+.power{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;font-size:14px;color:var(--mute)}
+.track{position:relative;height:14px;border-radius:7px;background:var(--panel);border:1px solid var(--line);overflow:hidden}
+.track i{position:absolute;top:0;bottom:0;left:18%;width:0;background:linear-gradient(90deg,var(--amber),var(--red));border-radius:0 7px 7px 0}
+.track b{position:absolute;top:0;bottom:0;right:82%;width:0;background:var(--cyan);border-radius:7px 0 0 7px}
+.track::after{content:"";position:absolute;left:18%;top:-2px;bottom:-2px;width:2px;background:var(--mute)}
+.power output{font-variant-numeric:tabular-nums;min-width:4ch;text-align:right;color:var(--ink)}
+.controls{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(0,1fr);gap:10px}
+button{font:inherit;font-weight:600;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:14px;min-height:52px;padding:8px 12px;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+button[aria-pressed=true]{border-color:var(--cyan);color:var(--cyan)}
+#start{background:var(--red);border-color:var(--red);color:#fff;font-size:18px}
+#start.on{background:var(--panel);color:var(--red)}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.seg{display:flex;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.seg button{flex:1;border:0;border-radius:0;min-height:44px;background:transparent;color:var(--mute)}
+.seg button[aria-pressed=true]{background:var(--panel);color:var(--ink)}
+label.vol{display:flex;align-items:center;gap:10px;flex:1 1 200px;color:var(--mute);font-size:14px}
+input[type=range]{flex:1;accent-color:var(--red);height:44px}
+#pedal{display:none;position:relative;height:120px;border-radius:16px;border:1px dashed #3a4450;background:linear-gradient(0deg,#1d1214,var(--panel));touch-action:none;overflow:hidden;color:var(--mute);font-size:15px;text-align:center}
+#pedal.show{display:block}
+#pedal span{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none}
+#pedal i{position:absolute;left:0;right:0;bottom:0;height:0;background:linear-gradient(0deg,rgba(255,59,59,.55),rgba(255,138,61,.25))}
+.note{font-size:14px;color:var(--mute);margin:0}
+.note.err{color:#ffb4a8}
+details{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:10px 14px;font-size:14px;color:var(--mute)}
+details summary{cursor:pointer;color:var(--ink);font-weight:600;min-height:28px}
+details ul{margin:8px 0 0;padding-left:18px}
+dl.spec{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 14px;margin:8px 0 0}
+dl.spec dt{color:var(--mute)}dl.spec dd{margin:0;color:var(--ink);font-variant-numeric:tabular-nums}
+.cam{position:fixed;inset:0;z-index:10;background:#000;display:none;flex-direction:column}
+.cam.show{display:flex}
+.cam .view{position:relative;flex:1}
+.cam video,.cam canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.cam canvas{touch-action:none}
+.cam .bar{display:flex;gap:8px;flex-wrap:wrap;padding:10px max(10px,env(safe-area-inset-left)) calc(10px + env(safe-area-inset-bottom));background:#0b0d10}
+.cam .bar p{flex:1 1 100%;margin:0;font-size:14px;color:var(--mute)}
+.cam .bar button{flex:1 1 120px}
+@media (orientation:landscape) and (max-height:560px){
+  .app{gap:8px;padding-top:6px}
+  .dial{max-height:70vh}
+  .note{display:none}
+}
+@media (max-width:420px){.controls{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}#start{grid-column:1/-1}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>T10X · V8 <small>V2 RWD sanal egzoz</small></h1>
+    <div class="chips" aria-live="polite">
+      <span class="chip" id="cGps">GPS kapalı</span>
+      <span class="chip" id="cImu">Sensör kapalı</span>
+      <span class="chip" id="cCam">Kamera kapalı</span>
+    </div>
+  </header>
+
+  <section class="dials" aria-label="Göstergeler">
+    <div class="dial"><canvas id="rpmDial" role="img" aria-label="Devir göstergesi"></canvas></div>
+    <div class="dial"><canvas id="spdDial" role="img" aria-label="Hız göstergesi"></canvas></div>
+  </section>
+
+  <div class="power" aria-label="Güç barı">
+    <span>Rejen</span>
+    <div class="track"><b id="regenFill"></b><i id="powFill"></i></div>
+    <output id="powTxt">0 kW</output>
+  </div>
+
+  <div class="controls">
+    <button id="start" type="button">Motoru çalıştır</button>
+    <button id="camBtn" type="button">Kamera</button>
+    <div class="seg" role="group" aria-label="Mod">
+      <button id="mDrive" type="button" aria-pressed="true">Sürüş</button>
+      <button id="mGarage" type="button" aria-pressed="false">Garaj</button>
+    </div>
+  </div>
+
+  <div id="pedal" aria-label="Gaz pedalı"><i id="pedalFill"></i><span>Gaz pedalı: basılı tut, yukarı kaydırdıkça gaz artar</span></div>
+
+  <div class="row">
+    <label class="vol">Ses <input id="vol" type="range" min="0" max="100" value="80" aria-label="Ses seviyesi"></label>
+  </div>
+
+  <p class="note" id="msg">Telefonu tutucuya sabitle, “Motoru çalıştır”a bas. İlk birkaç hızlanmada telefonun yönü otomatik öğrenilir.</p>
+
+  <details>
+    <summary>Nasıl çalışır, ayarlar ve araç verisi</summary>
+    <ul>
+      <li>Hız: ivmeölçer 60 Hz ile hızı anlık hesaplar, GPS (ve açıksa kamera) bunu Kalman filtresiyle düzeltir.</li>
+      <li>Gaz: aracın ivmesi, kütle, hava ve yuvarlanma direnciyle motor yüküne çevrilir; kamerada güç barı okunursa doğrudan o kullanılır.</li>
+      <li>Ses: vitessiz tek uzun vites, 850 rpm rölanti, 8000 rpm kesici. 185 km/s'de kesiciye dayanır. Gaz kesince patlamalar gelir.</li>
+      <li>Kamera: telefonu kadrana çevir, mavi kutuyu hız rakamlarına, turuncu kutuyu güç barına sürükle (köşeden büyüt). Araç dururken “Barı sıfırla”.</li>
+      <li>Bluetooth ile araç hoparlörüne verirsen 150-250 ms gecikme olabilir; telefon hoparlörü ya da kablo en hızlısıdır.</li>
+    </ul>
+    <dl class="spec" id="spec"></dl>
+  </details>
+</div>
+
+<div class="cam" id="cam" aria-label="Kamera kalibrasyonu">
+  <div class="view">
+    <video id="video" playsinline muted></video>
+    <canvas id="overlay"></canvas>
+  </div>
+  <div class="bar">
+    <p id="camMsg">Mavi kutu: hız rakamları. Turuncu kutu: güç barı. Kutuyu sürükle, sağ alt köşeden boyutlandır.</p>
+    <button id="barZero" type="button">Barı sıfırla</button>
+    <button id="barFlip" type="button">Bar yönünü çevir</button>
+    <button id="camOff" type="button">Kamerayı kapat</button>
+    <button id="camHide" type="button">Göstergelere dön</button>
+  </div>
+</div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

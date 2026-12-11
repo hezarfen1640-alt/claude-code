@@ -1,13 +1,13 @@
-// Togg ekranındaki kadran uygulamasını telefon kamerasıyla okur:
-//  - Hız kadranındaki dijital rakamlar: yerel şablon eşleştirme (OCR kütüphanesi yok,
-//    kare başına ~1-2 ms). Togg'un yazı tipi sürüş sırasında öğrenilir.
-//  - İvme kadranındaki top: halkaların içinde topun konumu (merkeze göre, dış halka = 1).
-// Yalnız seçilen iki küçük bölge işlenir (tam kare değil), saniyede ~15 kez:
-// görüntü akıcı kalır, telefon ısınmaz.
+// Togg ekranındaki kadran uygulamasını telefon kamerasıyla okur. Telefonun sabit
+// durması gerekmez: her karede hız rakamı görüntünün herhangi bir yerinde aranır ve
+// "işaret noktası" olur. Rakamın boyu ölçeği, yeri konumu, eğimi açıyı verir; ivme
+// kadranı ekrandaki sabit yerleşime göre rakamdan bulunur, halkasından düzeltilir.
+//  - Rakam okuma: yerel şablon eşleştirme (OCR kütüphanesi yok); Togg yazı tipi öğrenilir.
+//  - İvme: kadrandaki topun konumu (merkeze göre, dış halka = 1).
 
 const GW = 12, GH = 20;          // normalize glif boyutu
 const LEARN_KEY = 'togg-v8-glyphs';
-const CAL_KEY = 'togg-v8-screencal';
+const REF_KEY = 'togg-v8-screenref';
 
 // ---------------------------------------------------------------- saf fonksiyonlar
 
@@ -50,7 +50,7 @@ export function segmentDigits(gray, w, h) {
   // kontrast çok düşükse (boş ekran) hiçbir şey yok
   let mn = 255, mx = 0;
   for (let i = 0; i < gray.length; i++) { if (gray[i] < mn) mn = gray[i]; if (gray[i] > mx) mx = gray[i]; }
-  if (mx - mn < 40) return { bin: null, boxes: [] };
+  if (mx - mn < 40) return { bin: null, boxes: [], light: lightText };
   const bin = new Uint8Array(w * h);
   for (let i = 0; i < bin.length; i++) bin[i] = (gray[i] > th) === lightText ? 1 : 0;
 
@@ -78,7 +78,7 @@ export function segmentDigits(gray, w, h) {
     const edge = x0 === 0 || y0 === 0 || x1 === w - 1 || y1 === h - 1;
     comps.push({ x0, y0, x1, y1, n, edge });
   }
-  if (!comps.length) return { bin, boxes: [] };
+  if (!comps.length) return { bin, boxes: [], light: lightText };
   // yatayda üst üste binen parçaları birleştir (kırık rakamlar)
   comps.sort((a, b) => a.x0 - b.x0);
   const merged = [];
@@ -93,7 +93,7 @@ export function segmentDigits(gray, w, h) {
     } else merged.push({ ...c });
   }
   const cand0 = merged.filter((c) => !c.edge && c.y1 - c.y0 + 1 >= h * 0.25);
-  if (!cand0.length) return { bin, boxes: [] };
+  if (!cand0.length) return { bin, boxes: [], light: lightText };
   const maxH = Math.max(...cand0.map((c) => c.y1 - c.y0 + 1));
   // bulanıklıkla birbirine değmiş rakamları en az mürekkepli sütunlardan ayır
   const cand = [];
@@ -136,7 +136,7 @@ export function segmentDigits(gray, w, h) {
     else groups.push([b]);
   }
   const best = groups.sort((a, b) => b.length - a.length)[0] || [];
-  return { bin, boxes: best.slice(0, 3) };
+  return { bin, boxes: best.slice(0, 3), light: lightText };
 }
 
 /**
@@ -188,6 +188,32 @@ export function glyphVector(bin, w, box) {
   return v;
 }
 
+/**
+ * Şablon çeşitleri: el ile tutulan telefon hafif eğik görür; her glif ±6° eğilerek de saklanır.
+ * bin: ikili görüntü, box: glif kutusu. Dönüş: Float32Array listesi.
+ */
+export function glyphVariants(bin, w, box, shears = [-0.1, 0, 0.1]) {
+  const bw = box.x1 - box.x0 + 1, bh = box.y1 - box.y0 + 1;
+  const out = [];
+  for (const k of shears) {
+    if (!k) { out.push(glyphVector(bin, w, box)); continue; }
+    const pad = Math.ceil(Math.abs(k) * bh) + 1, W2 = bw + 2 * pad;
+    const b2 = new Uint8Array(W2 * bh);
+    let x0 = W2, x1 = -1;
+    for (let y = 0; y < bh; y++) {
+      const off = Math.round(k * (y - bh / 2));
+      for (let x = 0; x < bw; x++) {
+        if (!bin[(box.y0 + y) * w + box.x0 + x]) continue;
+        const X = x + pad + off;
+        b2[y * W2 + X] = 1;
+        if (X < x0) x0 = X; if (X > x1) x1 = X;
+      }
+    }
+    if (x1 >= x0) out.push(glyphVector(b2, W2, { x0, y0: 0, x1, y1: bh - 1 }));
+  }
+  return out;
+}
+
 /** templates: {digit: [Float32Array...]}. Dönüş {d, score, margin} */
 export function classify(vec, templates) {
   const best = new Array(10).fill(-1);
@@ -207,7 +233,7 @@ export function classify(vec, templates) {
 
 /** Görüntüdeki hız sayısını okur. Dönüş {value, conf, glyphs:[{vec,d}]} ya da null */
 export function readNumber(gray, w, h, templates) {
-  const { bin, boxes } = segmentDigits(gray, w, h);
+  const { bin, boxes, light } = segmentDigits(gray, w, h);
   if (!boxes.length) return null;
   const glyphs = [];
   let conf = 1, value = 0;
@@ -219,7 +245,7 @@ export function readNumber(gray, w, h, templates) {
     value = value * 10 + c.d;
   }
   if (boxes.length > 1 && glyphs[0].d === 0) conf = 0; // başta sıfır olmaz
-  return { value, conf, glyphs, boxes };
+  return { value, conf, glyphs, boxes, light };
 }
 
 /**
@@ -288,6 +314,249 @@ export function ballScore(rgba, n) {
   return s;
 }
 
+// ---------------------------------------------------------------- işaret noktası (hız rakamı) arama
+
+/** Yerel eşik: çevresinden belirgin açık (light) ya da koyu pikseller; ışık değişimine dayanıklı */
+export function localBinary(gray, w, h, rad, light, c = 18) {
+  const W1 = w + 1;
+  const I = new Float64Array(W1 * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let row = 0;
+    for (let x = 0; x < w; x++) {
+      row += gray[y * w + x];
+      I[(y + 1) * W1 + x + 1] = I[y * W1 + x + 1] + row;
+    }
+  }
+  const bin = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.max(0, y - rad), y1 = Math.min(h, y + rad + 1);
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.max(0, x - rad), x1 = Math.min(w, x + rad + 1);
+      const m = (I[y1 * W1 + x1] - I[y0 * W1 + x1] - I[y1 * W1 + x0] + I[y0 * W1 + x0]) / ((x1 - x0) * (y1 - y0));
+      const v = gray[y * w + x];
+      bin[y * w + x] = light ? (v > m + c ? 1 : 0) : (v < m - c ? 1 : 0);
+    }
+  }
+  return bin;
+}
+
+/** Bağlı bileşen kutuları (4 komşu) */
+export function components(bin, w, h, minN = 6) {
+  const lab = new Uint8Array(w * h);
+  const out = [];
+  const stack = [];
+  for (let s = 0; s < bin.length; s++) {
+    if (!bin[s] || lab[s]) continue;
+    let x0 = w, y0 = h, x1 = -1, y1 = -1, n = 0;
+    stack.push(s); lab[s] = 1;
+    while (stack.length) {
+      const p = stack.pop();
+      const x = p % w, y = (p - x) / w;
+      n++;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (x > 0 && bin[p - 1] && !lab[p - 1]) { lab[p - 1] = 1; stack.push(p - 1); }
+      if (x < w - 1 && bin[p + 1] && !lab[p + 1]) { lab[p + 1] = 1; stack.push(p + 1); }
+      if (y > 0 && bin[p - w] && !lab[p - w]) { lab[p - w] = 1; stack.push(p - w); }
+      if (y < h - 1 && bin[p + w] && !lab[p + w]) { lab[p + w] = 1; stack.push(p + w); }
+    }
+    if (n >= minN) out.push({ x0, y0, x1, y1, n });
+  }
+  return out;
+}
+
+/**
+ * Rakam dizisi adayları: rakam biçimli (oran, doluluk) ve benzer boy/taban çizgisinde
+ * yan yana 1-3 glif. En uzundan kısaya sıralı (hız, ekrandaki en büyük sayıdır).
+ */
+export function digitGroups(comps, w, h, minH = 7) {
+  const c = comps.filter((b) => {
+    const bw = b.x1 - b.x0 + 1, bh = b.y1 - b.y0 + 1;
+    const fill = b.n / (bw * bh);
+    // dar "1" düz bir çubuk olabilir (doluluk ~1)
+    // rakamlar daireden dardır: ivme kadranının halkaları "0" sanılmasın (en/boy ≤ 0,85)
+    return bh >= minH && bh <= 0.75 * h && bw <= 0.85 * bh && bw >= 0.08 * bh && fill > 0.12 && (fill < 0.93 || bw < 0.3 * bh);
+  }).sort((a, b) => a.x0 - b.x0);
+  const used = new Uint8Array(c.length);
+  const groups = [];
+  for (let i = 0; i < c.length; i++) {
+    if (used[i]) continue;
+    const g = [c[i]];
+    used[i] = 1;
+    for (let j = i + 1; j < c.length && g.length < 3; j++) {
+      if (used[j]) continue;
+      const a = g[g.length - 1], b = c[j];
+      const ah = a.y1 - a.y0 + 1, bh = b.y1 - b.y0 + 1, mh = Math.max(ah, bh);
+      const gap = b.x0 - a.x1;
+      if (gap > 1.0 * mh) break;
+      if (gap < -0.15 * mh || Math.abs(ah - bh) > 0.22 * mh || Math.abs(a.y1 - b.y1) > 0.2 * mh) continue;
+      g.push(b); used[j] = 1;
+    }
+    const box = { x0: Math.min(...g.map((b) => b.x0)), y0: Math.min(...g.map((b) => b.y0)), x1: Math.max(...g.map((b) => b.x1)), y1: Math.max(...g.map((b) => b.y1)) };
+    groups.push({ ...box, h: box.y1 - box.y0 + 1, count: g.length });
+  }
+  return groups.sort((a, b) => b.h - a.h);
+}
+
+/** Çember uydurma (Kasa yöntemi). pts: [[x,y]...] -> {cx, cy, r} */
+export function fitCircle(pts) {
+  let sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sz = 0, sxz = 0, syz = 0;
+  const n = pts.length;
+  for (const [x, y] of pts) {
+    const z = x * x + y * y;
+    sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y; sz += z; sxz += x * z; syz += y * z;
+  }
+  // [sxx sxy sx; sxy syy sy; sx sy n] [D E F]' = -[sxz syz sz]'
+  const A = [[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, n]], b = [-sxz, -syz, -sz];
+  const det = (m) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+  const d = det(A);
+  if (Math.abs(d) < 1e-9) return null;
+  const col = (k) => A.map((row, i) => row.map((v, j) => (j === k ? b[i] : v)));
+  const D = det(col(0)) / d, E = det(col(1)) / d, F = det(col(2)) / d;
+  const cx = -D / 2, cy = -E / 2, r2 = cx * cx + cy * cy - F;
+  return r2 > 0 ? { cx, cy, r: Math.sqrt(r2) } : null;
+}
+
+/**
+ * İvme kadranının dış halkasını tahmini merkez/yarıçap çevresinde ışınlarla arar ve
+ * çember uydurur: telefon açılı ya da titrek tutulsa da merkez ve ölçek düzelir.
+ */
+/**
+ * Eş merkezli halkaların ortak merkezi: her kenar pikseli kendi normali boyunca oy verir,
+ * tüm halkaların normalleri merkezde kesişir. Yarıçap ve eğim bilgisi gerekmez.
+ */
+export function ringCenter(gray, w, cx, cy, R, span = 0.42) {
+  const A = Math.ceil(span * R), S = 2 * A + 1;
+  const acc = new Float32Array(S * S);
+  for (let y = 1; y < w - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      const gx = gray[i - w + 1] + 2 * gray[i + 1] + gray[i + w + 1] - gray[i - w - 1] - 2 * gray[i - 1] - gray[i + w - 1];
+      const gy = gray[i + w - 1] + 2 * gray[i + w] + gray[i + w + 1] - gray[i - w - 1] - 2 * gray[i - w] - gray[i - w + 1];
+      const m = Math.hypot(gx, gy);
+      if (m < 60) continue;
+      const ux = gx / m, uy = gy / m;
+      // yalnız tahmini merkez çevresindeki pencereye düşen kısım
+      const t0 = (cx - x) * ux + (cy - y) * uy;
+      const px = x + t0 * ux - cx, py = y + t0 * uy - cy;
+      if (px * px + py * py > 2 * A * A) continue;
+      const wgt = Math.min(m, 400);
+      for (let t = t0 - A; t <= t0 + A; t += 0.7) {
+        const X = Math.round(x + t * ux - cx) + A, Y = Math.round(y + t * uy - cy) + A;
+        if (X >= 0 && Y >= 0 && X < S && Y < S) acc[Y * S + X] += wgt;
+      }
+    }
+  }
+  let bi = -1, bv = 0;
+  for (let Y = 1; Y < S - 1; Y++) for (let X = 1; X < S - 1; X++) {
+    let v = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) v += acc[(Y + dy) * S + X + dx];
+    if (v > bv) { bv = v; bi = Y * S + X; }
+  }
+  if (bi < 0) return null;
+  return { cx: cx + (bi % S) - A, cy: cy + Math.floor(bi / S) - A };
+}
+
+export function refineCircle(gray, w, cx, cy, R) {
+  // önce halkaların ortak merkezi, sonra dış halkaya çember uydurma (iki geçiş)
+  const c0 = ringCenter(gray, w, cx, cy, R);
+  if (c0) { cx = c0.cx; cy = c0.cy; }
+  const f1 = refineOnce(gray, w, cx, cy, R);
+  if (!f1) return null;
+  const f2 = refineOnce(gray, w, f1.cx, f1.cy, f1.r);
+  const f = f2 || f1;
+  if (Math.abs(f.r / R - 1) > 0.25 || Math.hypot(f.cx - cx, f.cy - cy) > 0.2 * R) return null;
+  return f;
+}
+
+function refineOnce(gray, w, cx, cy, R) {
+  const at = (x, y) => {
+    const x0 = Math.floor(x), y0 = Math.floor(y);
+    if (x0 < 0 || y0 < 0 || x0 >= w - 1 || y0 >= w - 1) return -1;
+    const fx = x - x0, fy = y - y0, i = y0 * w + x0;
+    return (gray[i] * (1 - fx) + gray[i + 1] * fx) * (1 - fy) + (gray[i + w] * (1 - fx) + gray[i + w + 1] * fx) * fy;
+  };
+  let pts = [];
+  const N = 48;
+  for (let k = 0; k < N; k++) {
+    const a = (k / N) * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
+    // ışın boyunca parlaklık; 1,5 px aralıklı fark (bulanık ince halkada da belirgin)
+    const vals = [];
+    for (let r = 0.78 * R; r <= 1.22 * R; r += 0.5) vals.push([r, at(cx + ca * r, cy + sa * r)]);
+    let best = 0, br = 0;
+    for (let i = 1; i + 2 < vals.length; i++) {
+      if (vals[i - 1][1] < 0 || vals[i + 2][1] < 0) continue;
+      const d = Math.abs(vals[i + 2][1] - vals[i - 1][1]);
+      if (d > best) { best = d; br = (vals[i - 1][0] + vals[i + 2][0]) / 2; }
+    }
+    if (best > 12) pts.push([cx + ca * br, cy + sa * br]);
+  }
+  if (pts.length < 16) return null;
+  let f = fitCircle(pts);
+  if (!f) return null;
+  pts = pts.filter(([x, y]) => Math.abs(Math.hypot(x - f.cx, y - f.cy) - f.r) < 0.05 * R);
+  if (pts.length < 16) return null;
+  f = fitCircle(pts);
+  if (!f || Math.abs(f.r / R - 1) > 0.2 || Math.hypot(f.cx - cx, f.cy - cy) > 0.25 * R) return null;
+  return { ...f, n: pts.length };
+}
+
+/** Test yardımcısı: gri görüntüden çift doğrusal kırpma/ölçekleme */
+export function resample(src, w, h, x, y, cw, ch, ow, oh, ch4 = 1) {
+  const out = new Uint8ClampedArray(ow * oh * ch4);
+  for (let j = 0; j < oh; j++) {
+    for (let i = 0; i < ow; i++) {
+      const sx = x + ((i + 0.5) * cw) / ow - 0.5, sy = y + ((j + 0.5) * ch) / oh - 0.5;
+      const x0 = Math.floor(sx), y0 = Math.floor(sy), fx = sx - x0, fy = sy - y0;
+      for (let k = 0; k < ch4; k++) {
+        const g = (xx, yy) => (xx < 0 || yy < 0 || xx >= w || yy >= h ? 0 : src[(yy * w + xx) * ch4 + k]);
+        out[(j * ow + i) * ch4 + k] = (g(x0, y0) * (1 - fx) + g(x0 + 1, y0) * fx) * (1 - fy) + (g(x0, y0 + 1) * (1 - fx) + g(x0 + 1, y0 + 1) * fx) * fy;
+      }
+    }
+  }
+  return out;
+}
+
+/** Okunan rakam kutularından işaret noktası: merkez, rakam boyu, eğim (kaynak pikseli) */
+export function anchorFrom(boxes, rx, ry, kx, ky) {
+  const b = boxes.map((q) => ({ x0: rx + q.x0 * kx, y0: ry + q.y0 * ky, x1: rx + (q.x1 + 1) * kx, y1: ry + (q.y1 + 1) * ky }));
+  const x0 = Math.min(...b.map((q) => q.x0)), x1 = Math.max(...b.map((q) => q.x1));
+  const y0 = Math.min(...b.map((q) => q.y0)), y1 = Math.max(...b.map((q) => q.y1));
+  const hs = b.map((q) => q.y1 - q.y0).sort((p, q) => p - q);
+  const h = hs[hs.length >> 1];
+  let ang = 0;
+  if (b.length >= 2) {
+    // glif merkezleri: yuvarlak rakamların taşması alt ve üstte simetrik, eğimi bozmaz
+    const f = b[0], l = b[b.length - 1];
+    ang = Math.atan2((l.y0 + l.y1) / 2 - (f.y0 + f.y1) / 2, (l.x0 + l.x1) / 2 - (f.x0 + f.x1) / 2);
+    if (Math.abs(ang) > 0.5) ang = 0;
+  }
+  return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, h, ang, box: { x0, y0, x1, y1 } };
+}
+
+/**
+ * Okuma gerçekten hız rakamı mı: glif sayısı adayla aynı olmalı; tek başına "1"
+ * (halka yayı, çizgi) kolayca karışır, ona daha yüksek güven gerekir.
+ */
+export function plausibleRead(res, count) {
+  if (!res || res.value > 260 || res.boxes.length !== count) return false;
+  if (count === 1 && res.value === 1) return res.conf >= 0.8;
+  return res.conf >= (count === 1 ? 0.5 : 0.4);
+}
+
+/** Referans yerleşimden ivme kadranının bu karedeki yeri */
+export function dialFromAnchor(a, g) {
+  const c = Math.cos(a.ang), s = Math.sin(a.ang);
+  const dx = g.dx * a.h, dy = g.dy * a.h;
+  return { cx: a.cx + c * dx - s * dy, cy: a.cy + s * dx + c * dy, r: g.r * a.h };
+}
+
+/** Kalibrasyon: kullanıcının işaretlediği kadran merkez/halkasını rakama göre göreli sakla */
+export function relativeDial(a, cx, cy, r) {
+  const c = Math.cos(a.ang), s = Math.sin(a.ang);
+  const dx = cx - a.cx, dy = cy - a.cy;
+  return { dx: (c * dx + s * dy) / a.h, dy: (-s * dx + c * dy) / a.h, r: r / a.h };
+}
+
 // ---------------------------------------------------------------- tarayıcı tarafı
 
 /** Yaygın yazı tiplerinden rakam şablonları üretir (Togg'unki sürüşte öğrenilir) */
@@ -308,8 +577,7 @@ function fontTemplates() {
         c.font = `${wgt} 60px ${f}, sans-serif`;
         c.textAlign = 'center'; c.textBaseline = 'middle';
         c.fillText(String(d), 32, 42);
-        const im = c.getImageData(0, 0, 64, 80);
-        const g = toGray(im.data, 64 * 80);
+        const g = toGray(c.getImageData(0, 0, 64, 80).data, 64 * 80);
         const bin = new Uint8Array(64 * 80);
         let x0 = 64, y0 = 80, x1 = -1, y1 = -1;
         for (let i = 0; i < bin.length; i++) {
@@ -320,16 +588,18 @@ function fontTemplates() {
           }
         }
         if (x1 < 0) continue;
-        const v = glyphVector(bin, 64, { x0, y0, x1, y1 });
-        const key = d + ':' + Array.from(v.subarray(0, 40), (x) => Math.round(x * 20)).join(',');
+        const vs = glyphVariants(bin, 64, { x0, y0, x1, y1 });
+        const key = d + ':' + Array.from(vs[1].subarray(0, 40), (x) => Math.round(x * 20)).join(',');
         if (seen.has(key)) continue; // yüklenmemiş yazı tipi = yedek yazı tipinin kopyası
         seen.add(key);
-        T[d].push(v);
+        T[d].push(...vs);
       }
     }
   }
   return T;
 }
+
+const ctx2d = (cv) => cv.getContext('2d', { willReadFrequently: true });
 
 export class ScreenCam {
   constructor({ onSpeed, onBall, onStatus } = {}) {
@@ -340,34 +610,34 @@ export class ScreenCam {
     this.video.muted = true;
     this.video.playsInline = true;
     this.video.setAttribute('playsinline', '');
-    this.video.className = 'camvid';
     this.stream = null;
     this.running = false;
-    this.cal = this.loadCal();
-    this.sCv = document.createElement('canvas');
-    this.sCtx = this.sCv.getContext('2d', { willReadFrequently: true });
-    this.gCv = document.createElement('canvas');
-    this.gCtx = this.gCv.getContext('2d', { willReadFrequently: true });
+    this.ref = this.loadRef();      // {light, g:{dx,dy,r}|null} — ekran yerleşimi, telefon konumundan bağımsız
+    this.dCv = document.createElement('canvas'); this.dCtx = ctx2d(this.dCv);   // arama
+    this.sCv = document.createElement('canvas'); this.sCtx = ctx2d(this.sCv);   // rakam okuma
+    this.gCv = document.createElement('canvas'); this.gCtx = ctx2d(this.gCv);   // ivme kadranı
     this.fontT = null;
+    this.T = null;
     this.learned = this.loadLearned();
-    this.last = { speed: null, ball: null };
-    this.pending = null;          // ardışık iki aynı okuma
-    this.stableN = 0;
+    this.lock = null;               // son bulunan işaret noktası
+    this.last = { speed: null, ball: null, speedRaw: null, anchor: null, dial: null };
+    this.pending = null;
     this.lastProc = 0;
     this.procMs = 0;
-    this.lag = 0.12;              // kamera + ekran gecikmesi (sn)
+    this.lag = 0.12;                // kamera + ekran gecikmesi (sn)
   }
 
-  get calibrated() { return !!(this.cal.speed || this.cal.g); }
+  get calibrated() { return !!this.ref; }
+  get locked() { return !!(this.lock && performance.now() / 1000 - this.lock.t < 0.6); }
 
-  loadCal() {
+  loadRef() {
     try {
-      const c = JSON.parse(localStorage.getItem(CAL_KEY));
-      if (c && typeof c === 'object') return c;
+      const r = JSON.parse(localStorage.getItem(REF_KEY));
+      if (r && typeof r.light === 'boolean') return r;
     } catch (_) {}
-    return { speed: null, g: null };
+    return null;
   }
-  saveCal() { try { localStorage.setItem(CAL_KEY, JSON.stringify(this.cal)); } catch (_) {} }
+  saveRef() { try { localStorage.setItem(REF_KEY, JSON.stringify(this.ref)); } catch (_) {} }
 
   loadLearned() {
     const T = {};
@@ -408,9 +678,8 @@ export class ScreenCam {
     const tr = this.stream.getVideoTracks()[0];
     try { await tr.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (_) {}
     this.video.srcObject = this.stream;
-    if (!this.video.isConnected) document.body.appendChild(this.video);
     await this.video.play();
-    this.T = this.templates();
+    if (!this.T) this.T = this.templates();
     this.running = true;
     this.loop();
   }
@@ -420,17 +689,13 @@ export class ScreenCam {
     if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
     this.stream = null;
     this.video.srcObject = null;
+    this.lock = null;
     this.onStatus('off');
   }
 
   loop() {
     if (!this.running) return;
     const v = this.video;
-    const next = () => {
-      if (!this.running) return;
-      if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(() => this.loop());
-      else setTimeout(() => this.loop(), 33);
-    };
     const t = performance.now() / 1000;
     if (t - this.lastProc >= 1 / 15 && v.videoWidth) {
       this.lastProc = t;
@@ -438,47 +703,105 @@ export class ScreenCam {
       try { this.process(t); } catch (e) { console.warn(e); }
       this.procMs += (performance.now() - t0 - this.procMs) * 0.1;
     }
-    next();
+    if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(() => this.loop());
+    else setTimeout(() => this.loop(), 33);
   }
 
-  /** Kalibrasyon kutusunu video piksellerine çevir (kenarlarda kırp) */
-  rect(n) {
-    const W = this.video.videoWidth, H = this.video.videoHeight;
-    const x = Math.max(0, n.x * W), y = Math.max(0, n.y * H);
-    return { x, y, w: Math.min(W - x, n.w * W), h: Math.min(H - y, n.h * H) };
+  size(src) { return src.videoWidth ? [src.videoWidth, src.videoHeight] : [src.width, src.height]; }
+
+  /** Bölgede rakam dizisi adayları (kaynak pikseli). sc: arama ölçeği, rad: yerel eşik yarıçapı */
+  candidates(src, rx, ry, rw, rh, sc, rad, light) {
+    const dw = Math.max(8, Math.round(rw * sc)), dh = Math.max(8, Math.round(rh * sc));
+    if (this.dCv.width !== dw || this.dCv.height !== dh) { this.dCv.width = dw; this.dCv.height = dh; }
+    this.dCtx.drawImage(src, rx, ry, rw, rh, 0, 0, dw, dh);
+    const gray = toGray(this.dCtx.getImageData(0, 0, dw, dh).data, dw * dh);
+    const groups = digitGroups(components(localBinary(gray, dw, dh, rad, light), dw, dh), dw, dh);
+    return groups.map((g) => ({ x0: rx + g.x0 / sc, y0: ry + g.y0 / sc, x1: rx + (g.x1 + 1) / sc, y1: ry + (g.y1 + 1) / sc, h: g.h / sc, count: g.count }));
+  }
+
+  /** Aday kutuyu yüksek çözünürlükte okur; işaret noktasını döndürür */
+  readAt(src, box, pad = true) {
+    const [W, H] = this.size(src);
+    const bh = box.y1 - box.y0;
+    let x = box.x0, y = box.y0, w = box.x1 - box.x0, h = bh;
+    if (pad) { x -= 0.3 * bh; w += 0.6 * bh; y -= 0.18 * bh; h += 0.36 * bh; }
+    x = Math.max(0, x); y = Math.max(0, y); w = Math.min(W - x, w); h = Math.min(H - y, h);
+    if (w < 4 || h < 4) return null;
+    const sh = pad ? 64 : Math.max(24, Math.min(96, Math.round((160 * h) / w)));
+    const sw = Math.max(16, Math.min(200, Math.round((sh * w) / h)));
+    if (this.sCv.width !== sw || this.sCv.height !== sh) { this.sCv.width = sw; this.sCv.height = sh; }
+    this.sCtx.drawImage(src, x, y, w, h, 0, 0, sw, sh);
+    const res = readNumber(toGray(this.sCtx.getImageData(0, 0, sw, sh).data, sw * sh), sw, sh, this.T);
+    if (!res) return null;
+    return { res, crop: { x, y, w, h, sw, sh }, ...anchorFrom(res.boxes, x, y, w / sw, h / sh) };
+  }
+
+  /** Hız rakamını görüntünün herhangi bir yerinde bulur (telefon serbestçe tutulabilir) */
+  detect(src, t) {
+    const [W, H] = this.size(src);
+    const light = this.ref ? this.ref.light : true;
+    const tries = [];
+    const L = this.lock && t - this.lock.t < 0.6 ? this.lock : null;
+    if (L) {
+      // son yerin çevresi: daha hızlı ve daha keskin
+      const rw = Math.min(W, L.h * 10), rh = Math.min(H, L.h * 4.5);
+      const rx = Math.max(0, Math.min(W - rw, L.cx - rw / 2)), ry = Math.max(0, Math.min(H - rh, L.cy - rh / 2));
+      const sc = 26 / L.h;
+      tries.push(this.candidates(src, rx, ry, rw, rh, sc, 16, light).filter((g) => g.h > 0.6 * L.h && g.h < 1.6 * L.h));
+    }
+    const sc = 480 / Math.max(W, H);
+    tries.push(() => this.candidates(src, 0, 0, W, H, sc, 14, light));
+    for (let k of tries) {
+      if (typeof k === 'function') k = k();
+      for (const c of k.slice(0, 4)) {
+        const a = this.readAt(src, c);
+        if (a && plausibleRead(a.res, c.count) && a.h > 0.5 * c.h) return a;
+      }
+    }
+    return null;
+  }
+
+  /** İvme kadranı: rakamdan tahmin, dış halkadan düzeltme, top konumu */
+  readBall(src, a) {
+    const g = this.ref && this.ref.g;
+    if (!g) return null;
+    const d = dialFromAnchor(a, g);
+    const gw = 120, R = 50, side = (d.r * gw) / R;
+    if (this.gCv.width !== gw) { this.gCv.width = this.gCv.height = gw; }
+    this.gCtx.fillStyle = '#000';
+    this.gCtx.fillRect(0, 0, gw, gw);
+    this.gCtx.drawImage(src, d.cx - side / 2, d.cy - side / 2, side, side, 0, 0, gw, gw);
+    const rgba = this.gCtx.getImageData(0, 0, gw, gw).data;
+    const f = refineCircle(toGray(rgba, gw * gw), gw, gw / 2, gw / 2, R);
+    const fc = f || { cx: gw / 2, cy: gw / 2, r: R };
+    const b = findBall(ballScore(rgba, gw * gw), gw, R);
+    this.last.dial = { cx: d.cx + ((fc.cx - gw / 2) * side) / gw, cy: d.cy + ((fc.cy - gw / 2) * side) / gw, r: (fc.r * side) / gw, fit: !!f };
+    if (!b || b.q < 0.15) return null;
+    // halka merkezine göre, dış halka = 1; telefon eğikse rakam eğimiyle düzelt
+    const px = gw / 2 + b.x * R, py = gw / 2 + b.y * R;
+    const x = (px - fc.cx) / fc.r, y = (py - fc.cy) / fc.r;
+    const c = Math.cos(-a.ang), s = Math.sin(-a.ang);
+    return { x: c * x - s * y, y: s * x + c * y, q: b.q * (f ? 1 : 0.7) };
   }
 
   process(t) {
-    const v = this.video;
-    const W = v.videoWidth, H = v.videoHeight;
     const tMeas = t - this.lag;
-    if (this.cal.speed && this.cal.speed.w > 0.01 && this.cal.speed.h > 0.01) {
-      const r = this.rect(this.cal.speed);
-      const sw = 160, sh = Math.max(16, Math.min(96, Math.round((sw * r.h) / Math.max(1, r.w))));
-      if (this.sCv.width !== sw || this.sCv.height !== sh) { this.sCv.width = sw; this.sCv.height = sh; }
-      this.sCtx.drawImage(v, r.x, r.y, r.w, r.h, 0, 0, sw, sh);
-      const im = this.sCtx.getImageData(0, 0, sw, sh);
-      const res = readNumber(toGray(im.data, sw * sh), sw, sh, this.T);
-      this.last.speedRaw = res;
-      this.acceptSpeed(res, tMeas);
-    }
-    if (this.cal.g && this.cal.g.r > 0.005) {
-      const { cx, cy, r } = this.cal.g;            // cx, cy: 0..1, r: video genişliğine oran
-      const R = r * W, side = R * 2.4;
-      const gw = 120;
-      if (this.gCv.width !== gw) { this.gCv.width = this.gCv.height = gw; }
-      this.gCtx.fillStyle = '#000';
-      this.gCtx.fillRect(0, 0, gw, gw);
-      const sx = cx * W - side / 2, sy = cy * H - side / 2;
-      this.gCtx.drawImage(v, sx, sy, side, side, 0, 0, gw, gw);
-      const im = this.gCtx.getImageData(0, 0, gw, gw);
-      const b = findBall(ballScore(im.data, gw * gw), gw, (gw / 2.4));
-      this.last.ball = b && b.q > 0.15 ? { ...b, t } : null;
-      if (this.last.ball) this.onBall(b.x, b.y, tMeas, b.q);
-    }
+    const a = this.detect(this.video, t);
+    this.last.speedRaw = a ? a.res : null;
+    if (a) {
+      // eğim: 2+ rakamdan ölçülür ve kareler boyunca yumuşatılır; tek rakamda önceki korunur
+      const prevAng = this.lock && t - this.lock.t < 2 ? this.lock.ang : 0;
+      a.ang = a.res.boxes.length >= 2 ? prevAng + (a.ang - prevAng) * 0.35 : prevAng;
+      this.lock = { cx: a.cx, cy: a.cy, h: a.h, ang: a.ang, t };
+      this.last.anchor = { ...a, t };
+      this.acceptSpeed(a.res, tMeas);
+      const b = this.readBall(this.video, a);
+      this.last.ball = b ? { ...b, t } : null;
+      if (b) this.onBall(b.x, b.y, tMeas, b.q);
+    } else this.pending = null;
     const sOk = this.last.speed && t - this.last.speed.t < 1;
     const bOk = this.last.ball && t - this.last.ball.t < 1;
-    this.onStatus(sOk || bOk ? 'ok' : 'search', { speed: sOk ? this.last.speed.value : null, ball: bOk });
+    this.onStatus(sOk || bOk ? 'ok' : 'search', { speed: sOk ? this.last.speed.value : null, ball: bOk, locked: this.locked });
   }
 
   acceptSpeed(res, tMeas) {
@@ -498,6 +821,19 @@ export class ScreenCam {
   }
 
   /**
+   * Kalibrasyon (bir kez, dondurulmuş karede): kullanıcının çizdiği rakam kutusu ve
+   * işaretlediği ivme kadranı -> rakama göre göreli ekran yerleşimi.
+   * box: {x,y,w,h}, dial: {cx,cy,r}|null — hepsi kaynak pikseli.
+   */
+  buildRef(src, box, dial) {
+    if (!this.T) this.T = this.templates();
+    const a = this.readAt(src, { x0: box.x, y0: box.y, x1: box.x + box.w, y1: box.y + box.h }, false);
+    if (!a || a.res.conf < 0.3) return null;
+    const ref = { light: a.res.light, g: dial ? relativeDial(a, dial.cx, dial.cy, dial.r) : null };
+    return { ref, anchor: a };
+  }
+
+  /**
    * Bot: kesin okuma (GPS'le tutarlı ve kararlı) Togg yazı tipini öğretir.
    * app.js okumanın GPS'e uyduğunu doğrulayınca çağırır.
    */
@@ -506,7 +842,6 @@ export class ScreenCam {
     let changed = false;
     for (const g of res.glyphs) {
       const L = this.learned[g.d];
-      // zaten çok benzeri varsa ekleme
       let dup = false;
       for (const t of L) {
         let s = 0;
@@ -523,11 +858,5 @@ export class ScreenCam {
       this.saveLearned();
     }
     return changed;
-  }
-
-  forgetFont() {
-    for (let d = 0; d < 10; d++) this.learned[d] = [];
-    this.saveLearned();
-    this.T = this.templates();
   }
 }

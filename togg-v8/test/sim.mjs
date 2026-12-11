@@ -3,7 +3,7 @@ import { SPEC, simulateAccel, estimateLoad, VirtualEngine } from '../js/vehicle.
 import { SpeedFusion, AxisLearner } from '../js/fusion.js';
 import { EngineDSP } from '../js/engine-dsp.js';
 import { CalibrationBot } from '../js/bot.js';
-import { readNumber, glyphVector, findBall, ballScore } from '../js/screencam.js';
+import { readNumber, glyphVector, glyphVariants, findBall, ballScore, localBinary, components, digitGroups, resample, anchorFrom, dialFromAnchor, plausibleRead, relativeDial, refineCircle, toGray } from '../js/screencam.js';
 import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 
 let fails = 0;
@@ -237,7 +237,7 @@ const check = (name, ok, info) => {
       drawDigit(img, W, d, 20, 10, dw, dh, th, 1);
       let x0 = W, y0 = H, x1 = 0, y1 = 0;
       for (let i = 0; i < img.length; i++) if (img[i]) { const x = i % W, y = (i / W) | 0; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
-      T[d].push(glyphVector(img, W, { x0, y0, x1, y1 }));
+      T[d].push(...glyphVariants(img, W, { x0, y0, x1, y1 }));
     }
   }
   let ok = 0, n = 0;
@@ -278,6 +278,86 @@ const check = (name, ok, info) => {
     err += Math.hypot(f.x - bx, f.y - by); m++;
   }
   check('kamera: ivme topu bulma', miss === 0 && err / m < 0.03, `ortalama konum hatası ${(err / Math.max(1, m)).toFixed(3)} (dış halka = 1), kaçan ${miss}`);
+
+  // Telefon serbest: aynı ekran farklı uzaklık, konum ve hafif eğimle. Hız rakamı her karede
+  // görüntünün tamamında aranır, ivme kadranı rakama göre bulunur.
+  {
+    const FW = 480, FH = 270;
+    const frame = (val, h, ox, oy, ang, ball, seed) => {
+      let sd = seed;
+      const rnd = () => ((sd = (sd * 16807) % 2147483647) / 2147483647);
+      const g = new Uint8Array(FW * FH).fill(14);
+      // rakamlar (dönüksüz çiz, sonra tüm kareyi küçük açıyla döndürerek örnekle)
+      const digits = String(val).split('').map(Number);
+      const th = Math.max(0.6, h * 0.06), dw = 0.5 * h, pitch = dw + 2 * th + h * 0.16;
+      const x0 = ox - (digits.length * pitch) / 2;
+      const pic = new Uint8Array(FW * FH).fill(14);
+      // gerçek yazı tiplerinde "1" hücresinin ortasındadır
+      digits.forEach((d, i) => drawDigit(pic, FW, d, x0 + i * pitch + th - (d === 1 ? dw / 2 : 0), oy - h / 2 + th, dw, h - 2 * th, th, 230));
+      // ivme kadranı: merkez rakamdan 4h sağda (ayrı kadran), dış halka 1,6h; 4 halka + top
+      const cx = ox + 4 * h, cy = oy, R = 1.6 * h;
+      for (let y = 0; y < FH; y++) for (let x = 0; x < FW; x++) {
+        const rr = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+        if (rr < R * 1.3) pic[y * FW + x] = 22;
+        for (const q of [0.25, 0.5, 0.75, 1]) if (Math.abs(rr - q * R) < Math.max(0.7, h * 0.03)) pic[y * FW + x] = 85;
+        if (Math.hypot(x + 0.5 - (cx + ball[0] * R), y + 0.5 - (cy + ball[1] * R)) < R * 0.08) pic[y * FW + x] = 250;
+      }
+      // eğim (ekran merkezli döndürme) + gürültü
+      const c = Math.cos(ang), s = Math.sin(ang);
+      for (let y = 0; y < FH; y++) for (let x = 0; x < FW; x++) {
+        const u = c * (x - ox) + s * (y - oy) + ox, v = -s * (x - ox) + c * (y - oy) + oy;
+        const ui = Math.round(u), vi = Math.round(v);
+        const base = ui >= 0 && vi >= 0 && ui < FW && vi < FH ? pic[vi * FW + ui] : 14;
+        g[y * FW + x] = Math.max(0, Math.min(255, base + (rnd() - 0.5) * 24));
+      }
+      return { g, truth: { cx: ox + c * 4 * h, cy: oy + s * 4 * h, R } };
+    };
+    // telefon için gri -> RGBA (findBall renkli girdi bekler)
+    const rgbaOf = (g) => { const o = new Uint8ClampedArray(g.length * 4); for (let i = 0; i < g.length; i++) { o[4 * i] = o[4 * i + 1] = o[4 * i + 2] = g[i]; o[4 * i + 3] = 255; } return o; };
+    const read = (g, ref) => {
+      const groups = digitGroups(components(localBinary(g, FW, FH, 14, true), FW, FH), FW, FH);
+      for (const c of groups.slice(0, 4)) {
+        const bh = c.y1 - c.y0 + 1, x = c.x0 - 0.3 * bh, y = c.y0 - 0.18 * bh, w = c.x1 - c.x0 + 1 + 0.6 * bh, hh = bh * 1.36;
+        const sh = 64, sw = Math.round((sh * w) / hh);
+        const crop = resample(g, FW, FH, x, y, w, hh, sw, sh);
+        const r = readNumber(crop, sw, sh, T);
+        if (!plausibleRead(r, c.count)) continue;
+        const a = anchorFrom(r.boxes, x, y, w / sw, hh / sh);
+        if (!ref) return { a, r };
+        const d = dialFromAnchor(a, ref);
+        const gw = 120, side = d.r * 2.4;
+        const crg = resample(rgbaOf(g), FW, FH, d.cx - side / 2, d.cy - side / 2, side, side, gw, gw, 4);
+        const f = refineCircle(toGray(crg, gw * gw), gw, 60, 60, 50) || { cx: 60, cy: 60, r: 50 };
+        const b = findBall(ballScore(crg, gw * gw), gw, 50);
+        if (!b) return { a, r };
+        const bx = (60 + b.x * 50 - f.cx) / f.r, by = (60 + b.y * 50 - f.cy) / f.r;
+        const cc = Math.cos(-a.ang), ss = Math.sin(-a.ang);
+        return { a, r, ball: [cc * bx - ss * by, ss * bx + cc * by] };
+      }
+      return null;
+    };
+    // kalibrasyon karesi: kullanıcı kadran merkezini/halkasını işaretler
+    const cal = frame(88, 24, 140, 130, 0, [0, 0], 3);
+    const c0 = read(cal.g, null);
+    const ref = c0 && relativeDial(c0.a, cal.truth.cx, cal.truth.cy, cal.truth.R);
+    let okV = 0, okB = 0, N = 0, bErr = 0;
+    const bad = [];
+    for (let k = 0; k < 24; k++) {
+      const h = 10 + (k * 7) % 31;                                // uzaklık: rakam 10-40 px
+      const val = (k * 23 + 5) % 190;
+      const ox = 40 + 1.5 * h + ((k * 53) % Math.max(1, FW - 7.5 * h - 80));
+      const oy = 2 * h + ((k * 37) % Math.max(1, FH - 4 * h));
+      const ang = ((k % 5) - 2) * 0.04;                             // ±5° eğim
+      const ball = [0.5 * Math.cos(k), 0.5 * Math.sin(k * 1.7)];
+      const f = frame(val, h, ox, oy, ang, ball, k + 9);
+      const r = ref && read(f.g, ref);
+      N++;
+      if (r && r.r.value === val) okV++; else bad.push(`${val}@${h}px->${r ? r.r.value : '-'}`);
+      if (r && r.ball) { const e = Math.hypot(r.ball[0] - ball[0], r.ball[1] - ball[1]); bErr += e; if (e < 0.08) okB++; }
+    }
+    check('kamera serbest: rakam her yerde bulunuyor', !!ref && okV >= 22, `${okV}/${N} doğru (rakam 10-40 px, ±5° eğim) ${bad.slice(0, 3).join(' ')}`);
+    check('kamera serbest: ivme kadranı rakamdan bulunuyor', okB >= 20, `${okB}/${N} top konumu <0,08 hata, ortalama ${(bErr / Math.max(1, okV)).toFixed(3)}`);
+  }
 
   // top ölçeği/yönü bilinmiyor: dış halka 0,5 g ve top ivme yönünde gidiyor (işaret ters)
   const rnd = (() => { let s = 5; return () => ((s = (s * 16807) % 2147483647) / 2147483647); })();

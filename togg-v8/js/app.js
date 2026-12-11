@@ -241,24 +241,36 @@ const cam = new ScreenCam({
     }
   },
   onStatus(st, info) {
+    thumb.classList.toggle('lock', !!(info && info.locked));
     if (st === 'off') { chip('cCam', 'CAM'); return; }
     if (info && info.speed != null) chip('cCam', `CAM ${info.speed}`, 'ok');
     else if (info && info.ball) chip('cCam', 'CAM', 'ok');
     else chip('cCam', 'CAM ?', 'warn');
   },
 });
-cam.video.classList.add('camvid');
+// vizör: kamera açıkken küçük canlı görüntü (yeşil çerçeve = Togg ekranına kilitli)
+const thumb = $('camThumb');
+function placeVideo() {
+  if (cam.running && $('camCal').hidden) {
+    thumb.appendChild(cam.video);
+    thumb.hidden = false;
+    cam.video.play().catch(() => {});
+  } else if (!cam.running) thumb.hidden = true;
+}
 const calUI = new CalibrationUI(cam, {
   onClose(saved) {
     if (!cam.calibrated) stopCam();
-    if (saved) msg('Kamera ayarı kaydedildi. Telefonu bu konumda sabit tut.');
+    placeVideo();
+    if (saved) msg('Kamera ayarlandı. Telefonu istediğin gibi tutabilirsin; rakamı gördüğünde kilitlenir.');
   },
+  onMessage: (t) => msg(t, true),
 });
 
 async function startCam() {
   try {
     await cam.start();
     $('camBtn').setAttribute('aria-pressed', 'true');
+    placeVideo();
     return true;
   } catch (e) {
     msg('Kamera açılamadı: ' + (e.message || e.name), true, 10);
@@ -268,6 +280,7 @@ async function startCam() {
 function stopCam() {
   cam.stop();
   $('camBtn').setAttribute('aria-pressed', 'false');
+  placeVideo();
 }
 async function openCal() {
   if (dlg.open) dlg.close();
@@ -277,8 +290,9 @@ async function openCal() {
 $('camBtn').onclick = async () => {
   if (cam.running) stopCam();
   else if (!cam.calibrated) openCal();
-  else if (await startCam()) msg('Kamera Togg ekranını okuyor.');
+  else if (await startCam()) msg('Kamera açık: Togg ekranındaki hız rakamını görünce kilitlenir.');
 };
+thumb.onclick = openCal;
 $('calOpen').onclick = openCal;
 
 // ---------- ayarlar ----------
@@ -326,7 +340,7 @@ $('relearn').onclick = () => {
 const fmt = (x, d = 2) => x.toFixed(d).replace('.', ',');
 function updateBotPanel() {
   const C = S.cam, tn0 = now();
-  $('cState').textContent = cam.running ? 'açık' : cam.calibrated ? 'kapalı' : 'ayarlanmadı';
+  $('cState').textContent = cam.running ? (cam.locked ? 'kilitli' : 'arıyor') : cam.calibrated ? 'kapalı' : 'ayarlanmadı';
   $('cSpd').textContent = cam.running && tn0 - C.spdT < 1.5 ? `${C.spd} km/s` : '-';
   $('cFont').textContent = `${cam.learnedCount}/10 rakam öğrenildi`;
   $('cK').textContent = C.kN >= 15 ? `kameradan +${fmt((S.k - 1) * 100, 1)} %` : 'sabit hızda öğrenilir';
@@ -523,7 +537,7 @@ function tick() {
   if (dlg.open && t - panelT > 0.5) { panelT = t; updateBotPanel(); }
   draw(t);
   // test/hata ayıklama: ?debug ile iç durum konsoldan okunabilir
-if (/[?&]debug/.test(location.search)) window.__v8 = { S, cam, bot, ballBot, fusion, axis };
+if (/[?&]debug/.test(location.search)) window.__v8 = { S, cam, calUI, bot, ballBot, fusion, axis };
 
 requestAnimationFrame(tick);
 }
@@ -555,6 +569,6 @@ function draw(t) {
 }
 
 // test/hata ayıklama: ?debug ile iç durum konsoldan okunabilir
-if (/[?&]debug/.test(location.search)) window.__v8 = { S, cam, bot, ballBot, fusion, axis };
+if (/[?&]debug/.test(location.search)) window.__v8 = { S, cam, calUI, bot, ballBot, fusion, axis };
 
 requestAnimationFrame(tick);

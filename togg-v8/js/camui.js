@@ -1,26 +1,29 @@
-// Kamera ayar ekranı: kullanıcı canlı görüntüde Togg ekranındaki
-// 1) hız rakamlarını kutu içine alır, 2) ivme kadranının merkezine,
-// 3) en dış halkasına dokunur. Sonra canlı okuma gösterilir.
+// Kamera ayarı (bir kez): Togg ekranının fotoğrafı çekilir, donmuş karede
+// 1) hız rakamları kutuya alınır, 2) ivme kadranının merkezine, 3) dış halkasına dokunulur.
+// Bundan ekranın yerleşimi öğrenilir (rakama göre göreli); sonra telefon istenildiği gibi
+// tutulabilir: her karede hız rakamı aranır, kadran ondan bulunur.
 
 const $ = (id) => document.getElementById(id);
 
 const STEPS = {
-  speed: 'Adım 1/3 · <b>Hız rakamlarının</b> üzerinden parmağını sürükleyip kutu çiz.',
-  gc: 'Adım 2/3 · <b>İvme kadranının ortasına</b> dokun.',
-  gr: 'Adım 3/3 · İvme kadranının <b>en dış halkasına</b> dokun.',
-  live: 'Canlı okuma. Doğruysa <b>Kaydet</b>; değilse kutuya yeniden dokunup çiz.',
+  aim: 'Togg ekranındaki kadranları kadraja al ve <b>Çek</b>. Telefonu sadece bu an için sabit tut.',
+  speed: '1/3 · Fotoğrafta <b>hız rakamlarının</b> üzerinden parmağını sürükleyip kutu çiz.',
+  gc: '2/3 · <b>İvme kadranının ortasına</b> dokun.',
+  gr: '3/3 · İvme kadranının <b>en dış halkasına</b> dokun.',
+  live: 'Telefonu oynat, yaklaştır, uzaklaştır: yeşil kutu rakamı, turuncu halka kadranı izlemeli. Doğruysa <b>Kaydet</b>.',
 };
 
 export class CalibrationUI {
-  constructor(cam, { onClose } = {}) {
+  constructor(cam, { onClose, onMessage } = {}) {
     this.cam = cam;
     this.onClose = onClose || (() => {});
+    this.onMessage = onMessage || (() => {});
     this.el = $('camCal');
     this.view = $('calView');
     this.cv = $('calCv');
     this.ctx = this.cv.getContext('2d');
-    this.step = 'speed';
-    this.draft = null;
+    this.frozen = null;
+    this.mark = null;       // {box, dial} kaynak pikseli
     this.drag = null;
     this.raf = 0;
     this.cv.addEventListener('pointerdown', (e) => this.down(e));
@@ -29,67 +32,92 @@ export class CalibrationUI {
     $('calClose').onclick = () => this.close(false);
     $('calDone').onclick = () => this.close(true);
     $('calSkip').onclick = () => this.skip();
+    $('calShot').onclick = () => this.shoot();
   }
 
   open() {
-    const c = this.cam.cal;
-    this.draft = { speed: c.speed ? { ...c.speed } : null, g: c.g ? { ...c.g } : null };
-    this.step = this.draft.speed || this.draft.g ? 'live' : 'speed';
+    this.prevRef = this.cam.ref;
+    this.frozen = null;
+    this.mark = { box: null, dial: null };
     this.el.hidden = false;
-    // video tam görünür olsun (sürüşte gizli küçük öğe)
     this.view.insertBefore(this.cam.video, this.cv);
-    this.cam.video.classList.remove('camvid');
-    this.cam.cal = this.draft;
-    this.setStep(this.step);
+    this.setStep(this.cam.ref ? 'live' : 'aim');
     const loop = () => { this.draw(); this.raf = requestAnimationFrame(loop); };
     this.raf = requestAnimationFrame(loop);
   }
 
   close(save) {
     cancelAnimationFrame(this.raf);
-    if (save) {
-      this.cam.cal = this.draft;
-      this.cam.saveCal();
-    } else this.cam.cal = this.cam.loadCal();
-    this.cam.video.classList.add('camvid');
-    document.body.appendChild(this.cam.video);
+    if (save && this.cam.ref) this.cam.saveRef();
+    else this.cam.ref = this.prevRef;
+    this.frozen = null;
     this.el.hidden = true;
-    this.onClose(save);
+    this.onClose(save && !!this.cam.ref);
   }
 
   setStep(s) {
     this.step = s;
     $('calStep').innerHTML = STEPS[s];
-    $('calSkip').hidden = s === 'live';
-    $('calSkip').textContent = s === 'speed' ? 'Hız yok, atla' : 'İvme yok, atla';
+    $('calShot').hidden = !(s === 'aim' || s === 'live');
+    $('calShot').textContent = s === 'aim' ? 'Çek' : 'Yeniden çek';
+    $('calSkip').hidden = !(s === 'gc' || s === 'gr');
+    $('calSkip').textContent = 'İvme yok';
+    $('calDone').hidden = s !== 'live';
+  }
+
+  /** Anlık kareyi dondur: işaretleme bunun üzerinde yapılır, el titremesi önemsiz */
+  shoot() {
+    const v = this.cam.video;
+    if (!v.videoWidth) return;
+    const c = document.createElement('canvas');
+    c.width = v.videoWidth; c.height = v.videoHeight;
+    c.getContext('2d').drawImage(v, 0, 0);
+    this.frozen = c;
+    this.mark = { box: null, dial: null };
+    this.setStep('speed');
   }
 
   skip() {
-    if (this.step === 'speed') { this.draft.speed = null; this.setStep('gc'); }
-    else { this.draft.g = null; this.setStep('live'); }
+    this.mark.dial = null;
+    this.finish();
   }
 
-  /** Ekran noktası -> video oranı (object-fit: contain hesabı) */
+  finish() {
+    const r = this.cam.buildRef(this.frozen, this.mark.box, this.mark.dial);
+    if (!r) {
+      this.onMessage('Rakam okunamadı: kutuyu yalnız hız rakamlarının çevresine çiz.');
+      this.mark = { box: null, dial: null };
+      this.setStep('speed');
+      return;
+    }
+    this.cam.ref = r.ref;
+    this.cam.lock = null;
+    this.frozen = null;
+    this.setStep('live');
+  }
+
+  /** Ekran noktası -> kaynak pikseli (object-fit: contain hesabı) */
   map(e) {
     const r = this.cv.getBoundingClientRect();
-    const v = this.cam.video;
-    const vw = v.videoWidth || 16, vh = v.videoHeight || 9;
+    const [vw, vh] = this.srcSize();
     const s = Math.min(r.width / vw, r.height / vh);
     const ox = (r.width - vw * s) / 2, oy = (r.height - vh * s) / 2;
     return {
-      x: Math.min(1, Math.max(0, (e.clientX - r.left - ox) / (vw * s))),
-      y: Math.min(1, Math.max(0, (e.clientY - r.top - oy) / (vh * s))),
-      s, ox, oy, vw, vh,
+      x: Math.min(vw, Math.max(0, (e.clientX - r.left - ox) / s)),
+      y: Math.min(vh, Math.max(0, (e.clientY - r.top - oy) / s)),
     };
   }
 
+  srcSize() {
+    if (this.frozen) return [this.frozen.width, this.frozen.height];
+    const v = this.cam.video;
+    return [v.videoWidth || 16, v.videoHeight || 9];
+  }
+
   down(e) {
+    if (!this.frozen) return;
     this.cv.setPointerCapture(e.pointerId);
     const p = this.map(e);
-    if (this.step === 'live') {
-      // canlı modda kutunun içine dokunmak hız kutusunu yeniden çizer
-      this.setStep('speed');
-    }
     if (this.step === 'speed') this.drag = { x0: p.x, y0: p.y, x1: p.x, y1: p.y };
   }
 
@@ -100,24 +128,23 @@ export class CalibrationUI {
   }
 
   up(e) {
+    if (!this.frozen) return;
     const p = this.map(e);
     if (this.step === 'speed' && this.drag) {
       const d = this.drag;
       this.drag = null;
-      const x = Math.min(d.x0, d.x1), y = Math.min(d.y0, d.y1), w = Math.abs(d.x1 - d.x0), h = Math.abs(d.y1 - d.y0);
-      if (w < 0.02 || h < 0.02) return;
-      this.draft.speed = { x, y, w, h };
-      this.setStep(this.draft.g && this.draft.g.r ? 'live' : 'gc');
+      const box = { x: Math.min(d.x0, d.x1), y: Math.min(d.y0, d.y1), w: Math.abs(d.x1 - d.x0), h: Math.abs(d.y1 - d.y0) };
+      if (box.w < 8 || box.h < 8) return;
+      this.mark.box = box;
+      this.setStep('gc');
     } else if (this.step === 'gc') {
-      this.draft.g = { cx: p.x, cy: p.y, r: 0 };
+      this.mark.dial = { cx: p.x, cy: p.y, r: 0 };
       this.setStep('gr');
-    } else if (this.step === 'gr' && this.draft.g) {
-      const g = this.draft.g;
-      const dx = (p.x - g.cx) * p.vw, dy = (p.y - g.cy) * p.vh;
-      const r = Math.hypot(dx, dy) / p.vw;
-      if (r < 0.01) return;
-      g.r = r;
-      this.setStep('live');
+    } else if (this.step === 'gr' && this.mark.dial) {
+      const r = Math.hypot(p.x - this.mark.dial.cx, p.y - this.mark.dial.cy);
+      if (r < 6) return;
+      this.mark.dial.r = r;
+      this.finish();
     }
   }
 
@@ -130,48 +157,49 @@ export class CalibrationUI {
     }
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.clearRect(0, 0, W, H);
-    const v = this.cam.video;
-    const vw = v.videoWidth || 16, vh = v.videoHeight || 9;
+    const [vw, vh] = this.srcSize();
     const s = Math.min(W / vw, H / vh), ox = (W - vw * s) / 2, oy = (H - vh * s) / 2;
-    const X = (x) => ox + x * vw * s, Y = (y) => oy + y * vh * s;
+    const X = (x) => ox + x * s, Y = (y) => oy + y * s;
+    if (this.frozen) c.drawImage(this.frozen, ox, oy, vw * s, vh * s);
     c.lineWidth = 2;
     c.font = '600 14px "Saira Semi Condensed", system-ui, sans-serif';
-    const box = this.drag
-      ? { x: Math.min(this.drag.x0, this.drag.x1), y: Math.min(this.drag.y0, this.drag.y1), w: Math.abs(this.drag.x1 - this.drag.x0), h: Math.abs(this.drag.y1 - this.drag.y0) }
-      : this.draft.speed;
-    const last = this.cam.last;
-    if (box) {
-      c.strokeStyle = '#38d6c8';
-      c.strokeRect(X(box.x), Y(box.y), box.w * vw * s, box.h * vh * s);
-      if (!this.drag) {
-        // okunan rakam kutuları
-        const raw = last.speedRaw;
-        if (raw && raw.boxes) {
-          const kx = (box.w * vw * s) / 160, ky = (box.h * vh * s) / this.cam.sCv.height;
-          c.strokeStyle = 'rgba(255,255,255,.7)'; c.lineWidth = 1;
-          for (const b of raw.boxes) c.strokeRect(X(box.x) + b.x0 * kx, Y(box.y) + b.y0 * ky, (b.x1 - b.x0 + 1) * kx, (b.y1 - b.y0 + 1) * ky);
-          c.lineWidth = 2;
-        }
-        c.fillStyle = '#38d6c8';
-        c.fillText(raw ? `${raw.value} km/s · %${Math.round(raw.conf * 100)}` : 'rakam aranıyor', X(box.x), Y(box.y) - 6);
+    const now = performance.now() / 1000;
+    if (this.frozen) {
+      const d = this.drag;
+      const box = d ? { x: Math.min(d.x0, d.x1), y: Math.min(d.y0, d.y1), w: Math.abs(d.x1 - d.x0), h: Math.abs(d.y1 - d.y0) } : this.mark.box;
+      if (box) { c.strokeStyle = '#3ddc84'; c.strokeRect(X(box.x), Y(box.y), box.w * s, box.h * s); }
+      const g = this.mark.dial;
+      if (g) {
+        c.strokeStyle = '#ff8a3d';
+        c.beginPath(); c.moveTo(X(g.cx) - 8, Y(g.cy)); c.lineTo(X(g.cx) + 8, Y(g.cy)); c.moveTo(X(g.cx), Y(g.cy) - 8); c.lineTo(X(g.cx), Y(g.cy) + 8); c.stroke();
       }
+      $('calRead').textContent = '';
+      return;
     }
-    const g = this.draft.g;
-    if (g) {
-      const cx = X(g.cx), cy = Y(g.cy), R = g.r * vw * s;
-      c.strokeStyle = '#ff8a3d';
-      c.beginPath(); c.moveTo(cx - 8, cy); c.lineTo(cx + 8, cy); c.moveTo(cx, cy - 8); c.lineTo(cx, cy + 8); c.stroke();
-      if (R > 0) {
-        c.beginPath(); c.arc(cx, cy, R, 0, Math.PI * 2); c.stroke();
-        const b = last.ball;
-        if (b && performance.now() / 1000 - b.t < 0.5) {
+    // canlı: bulunan rakam, kadran ve top
+    const L = this.cam.last;
+    const a = L.anchor && now - L.anchor.t < 0.4 ? L.anchor : null;
+    if (a) {
+      const b = a.box;
+      c.strokeStyle = '#3ddc84';
+      c.strokeRect(X(b.x0), Y(b.y0), (b.x1 - b.x0) * s, (b.y1 - b.y0) * s);
+      c.fillStyle = '#3ddc84';
+      c.fillText(`${a.res.value} km/s · %${Math.round(a.res.conf * 100)}`, X(b.x0), Y(b.y0) - 6);
+      const d = L.dial;
+      if (d && this.cam.ref && this.cam.ref.g) {
+        c.strokeStyle = d.fit ? '#ff8a3d' : 'rgba(255,138,61,.5)';
+        c.beginPath(); c.arc(X(d.cx), Y(d.cy), d.r * s, 0, Math.PI * 2); c.stroke();
+        const bl = L.ball && now - L.ball.t < 0.4 ? L.ball : null;
+        if (bl) {
+          const ca = Math.cos(a.ang), sa = Math.sin(a.ang);
+          const bx = d.cx + (ca * bl.x - sa * bl.y) * d.r, by = d.cy + (sa * bl.x + ca * bl.y) * d.r;
           c.fillStyle = '#ff8a3d';
-          c.beginPath(); c.arc(cx + b.x * R, cy + b.y * R, 6, 0, Math.PI * 2); c.fill();
+          c.beginPath(); c.arc(X(bx), Y(by), 6, 0, Math.PI * 2); c.fill();
         }
       }
     }
-    const sp = last.speed && performance.now() / 1000 - last.speed.t < 1 ? `${last.speed.value} km/s` : '-';
-    const bl = last.ball && performance.now() / 1000 - last.ball.t < 0.5 ? 'bulundu' : '-';
+    const sp = L.speed && now - L.speed.t < 1 ? `${L.speed.value} km/s` : '-';
+    const bl = L.ball && now - L.ball.t < 0.5 ? 'bulundu' : '-';
     $('calRead').textContent = `Hız: ${sp} · Top: ${bl}`;
   }
 }

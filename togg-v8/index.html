@@ -94,18 +94,25 @@ dt{color:var(--mute)}dd{margin:0;text-align:right;font-variant-numeric:tabular-n
 .small{font-size:12px;color:var(--mute);margin:0}
 #relearn,#calOpen{min-height:44px}
 .icon[aria-pressed=true]{color:var(--teal);border-color:var(--teal)}
-.camvid{position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none}
+.dials{position:relative}
+.thumb{position:absolute;left:0;top:0;width:88px;height:50px;min-height:0;padding:0;border-radius:10px;overflow:hidden;border:2px solid var(--amber);background:#000;z-index:2}
+.thumb.lock{border-color:#3ddc84}
+.thumb video{width:100%;height:100%;object-fit:cover;display:block}
 .cal{position:fixed;inset:0;z-index:20;background:#000;display:grid;grid-template-rows:auto minmax(0,1fr) auto;
   padding:calc(env(safe-area-inset-top) + 8px) calc(env(safe-area-inset-right) + 10px) calc(env(safe-area-inset-bottom) + 10px) calc(env(safe-area-inset-left) + 10px);gap:8px}
 .cal[hidden]{display:none}
-.calTop{display:flex;gap:10px;align-items:center}
+.calTop{display:flex;gap:10px;align-items:center;height:72px}
+.calTop p{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .calTop p{flex:1;margin:0;font-size:15px}
 .calTop b{color:var(--teal)}
 .calView{position:relative;min-height:0;overflow:hidden;border-radius:12px;background:#0a0d10}
 .calView video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:1}
 .calView canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
-.calBar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center}
-#calRead{font-size:14px;color:var(--mute);font-variant-numeric:tabular-nums}
+.calBar{display:flex;gap:8px;align-items:center;height:56px}
+.calBar button{white-space:nowrap;flex:none}
+#calRead{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#calShot{background:var(--panel2);border-color:var(--teal);color:var(--teal);min-width:6em}
+#calRead{font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums}
 #calDone{background:var(--teal);border-color:var(--teal);color:#04201d}
 @media (max-width:420px){.brand{display:none}.chips{justify-content:flex-start}}
 
@@ -138,6 +145,7 @@ dt{color:var(--mute)}dd{margin:0;text-align:right;font-variant-numeric:tabular-n
   </header>
 
   <main class="dials" id="dials" aria-label="Kadranlar">
+    <button id="camThumb" class="thumb" type="button" hidden aria-label="Kamera görüntüsü; ayarlamak için dokun"></button>
     <div class="dial"><canvas id="spdDial" role="img" aria-label="Hız ve devir kadranı"></canvas></div>
     <div class="dial"><canvas id="gDial" role="img" aria-label="İvme kadranı"></canvas></div>
   </main>
@@ -176,7 +184,7 @@ dt{color:var(--mute)}dd{margin:0;text-align:right;font-variant-numeric:tabular-n
 
     <section class="bot" aria-label="Togg ekranı okuma">
       <h3>Togg ekranı (kamera) <output id="cState">kapalı</output></h3>
-      <p class="small">Telefon kamerası Togg ekranındaki kadran uygulamasını okur: hız rakamı ve ivme topu. Bot, bunlarla telefonun hızını, gösterge farkını ve sensörünü aracın kendi değerlerine eşitler.</p>
+      <p class="small">Telefon kamerası Togg ekranındaki kadran uygulamasını okur: hız rakamı ve ivme topu. Telefonu sabit tutmak gerekmez; rakamı gördüğü anda kilitlenir, uzaklık ve konum fark etmez. Bot, bunlarla telefonun hızını, gösterge farkını ve sensörünü aracın kendi değerlerine eşitler.</p>
       <dl>
         <dt>Okunan hız</dt><dd id="cSpd">-</dd>
         <dt>Togg yazı tipi</dt><dd id="cFont">-</dd>
@@ -214,7 +222,8 @@ dt{color:var(--mute)}dd{margin:0;text-align:right;font-variant-numeric:tabular-n
   <div class="calView" id="calView"><canvas id="calCv" aria-label="Kamera görüntüsü: işaretlemek için dokun"></canvas></div>
   <div class="calBar">
     <span id="calRead"></span>
-    <button id="calSkip" type="button">Atla</button>
+    <button id="calShot" type="button">Çek</button>
+    <button id="calSkip" type="button">İvme yok</button>
     <button id="calDone" type="button">Kaydet</button>
   </div>
 </div>

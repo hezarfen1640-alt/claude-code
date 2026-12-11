@@ -10,7 +10,7 @@ patlar, **185 km/s'de 8000 rpm kesiciye** dayanır. Vites geçişi yoktur.
 | --- | --- |
 | İvmeölçer (60 Hz) | Anlık ileri ivme. Telefonun araçtaki yönü, GPS hız değişimiyle korelasyondan **otomatik öğrenilir** (ilk birkaç hızlanma). |
 | GPS (1 Hz) | Hızı Kalman filtresiyle düzeltir; ivmeölçer sapmasını tahmin eder, gecikmeyi telafi eder. İrtifadan yol eğimi hesaplanır. |
-| Kamera (isteğe bağlı) | Telefon kamerası Togg ekranındaki kadran uygulamasını okur: hız kadranındaki dijital rakam (yerel şablon eşleştirme, OCR kütüphanesi yok, kare başına birkaç ms) ve ivme kadranındaki topun konumu. Yalnız işaretlenen iki küçük bölge saniyede 15 kez işlenir, görüntü akıcı kalır. Okunan hız Kalman filtresine aracın kendi hızı olarak girer; gösterge farkı kendiliğinden öğrenilir. Topun ölçeği (dış halka kaç g) ve yönü GPS'le öğrenilir, sonra aracın kendi ivmesi telefon sensörünü saniyede 15 kez düzeltir. Bot, GPS ile tutarlı okumalardan Togg'un rakam yazı tipini de öğrenir. |
+| Kamera (isteğe bağlı) | Telefon kamerası Togg ekranındaki kadran uygulamasını okur. **Telefonu sabit tutmak gerekmez:** her karede hız rakamı görüntünün herhangi bir yerinde aranır ve işaret noktası olur; rakamın boyu ölçeği, yeri konumu, eğimi açıyı verir. İvme kadranı ekrandaki sabit yerleşime göre rakamdan bulunur, sonra halkaların ortak merkezi ve dış halkaya çember uydurmayla düzeltilir. Rakam okuma yereldir (OCR kütüphanesi yok, kare başına birkaç ms), hafif eğik tutmaya dayanıklıdır; Togg'un yazı tipini bot sürüşte öğrenir. Okunan hız Kalman filtresine aracın kendi hızı olarak girer, gösterge farkı kendiliğinden öğrenilir; topun ölçeği/yönü GPS'le öğrenilir ve aracın kendi ivmesi telefon sensörünü düzeltir. Rakam görünmediğinde sensör ve GPS'le devam edilir. |
 | Kalibrasyon botu | GPS hızından gerçek ivmeyi (dv/dt) ve viraj ivmesini (hız × yön değişimi) hesaplar; telefon sensörünün ölçek ve sapmasını, sağ/sol yönünü sürüş boyunca öğrenip düzeltir. Yol titreşimine göre süzgeci ve gaz ileri tahminini ayarlar. Ayarlar ekranında ilerlemesi ve bulduğu değerler görünür. |
 | Gaz tepkisi | İvmedeki ani değişim (jerk) ile 40-70 ms ileri tahmin: süzgeç gecikmesi telafi edilir, gaza basınca ses hemen kalkar. Motor kapalıyken gaz yok, devir 0. |
 | Kadranlar | Togg kadran uygulaması tarzında iki yuvarlak dijital kadran: hız (dış halkada devir, kırmızı bölge 7800) ve G-metre (0,25 / 0,5 / 0,75 / 1 g halkaları; top hissedilen kuvvet yönünde: frende ileri, gazda geri, sağa dönüşte sola). |
@@ -37,9 +37,10 @@ Açtıktan sonra "Ana ekrana ekle" ile tam ekran uygulama gibi kullanılır.
 3. Sür. Üstteki "Bot" çipi "Bot hazır" olunca kalibrasyon tamamdır (birkaç hızlanma, fren ve viraj).
 4. Sağ üstteki **ayar** düğmesi: ses, patlama şiddeti, gösterge farkı ve botun durumu.
    Telefonu tutucuda çevirirsen "yeniden öğren"e bas (büyük dönüşleri bot kendisi de fark eder).
-5. İsteğe bağlı **kamera** (üstteki kamera düğmesi): telefonu Togg ekranındaki kadran uygulamasını
-   görecek şekilde sabitle. İlk açılışta: hız rakamlarının üzerine kutu çiz, ivme kadranının ortasına
-   ve en dış halkasına dokun, canlı okumayı kontrol edip **Kaydet**. Sonraki açılışlarda doğrudan okur.
+5. İsteğe bağlı **kamera** (üstteki kamera düğmesi). Bir kez ayarlanır: Togg ekranını kadraja alıp
+   **Çek**, donmuş fotoğrafta hız rakamlarının üzerine kutu çiz, ivme kadranının ortasına ve en dış
+   halkasına dokun, canlı kontrolden sonra **Kaydet**. Sonra telefonu istediğin gibi tut, yaklaştır,
+   uzaklaştır: hız rakamını gördüğü anda kilitlenir (sol üstteki küçük vizör yeşil olur).
 6. **Garaj** modu: araç dururken sesi denemek için. Motoru çalıştır, pedala basılı tut, sağa kaydırdıkça gaz artar.
 
 Not: Bluetooth hoparlör 150-250 ms gecikme ekleyebilir; en keskin gaz tepkisi

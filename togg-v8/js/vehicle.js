@@ -78,14 +78,33 @@ export function simulateAccel(throttle, v, grade = 0) {
  */
 export class VirtualEngine {
   constructor() {
-    this.rpm = ENGINE.idle;
+    this.rpm = 0;
     this.audioLoad = 0;
     this.limiter = false;
+    this.crank = 0;          // marş sonrası kısa devir sıçraması (sn)
+  }
+
+  /** Marş: 0 rpm'den kısa bir gazlamayla rölantiye oturur */
+  start() {
+    this.crank = 0.7;
   }
 
   /** dt: sn, kmh: gösterge hızı, load: estimateLoad çıktısı (işaretli) */
-  update(dt, kmh, load) {
-    const l = clamp(load, 0, 1);
+  update(dt, kmh, load, on = true) {
+    if (!on) {
+      // motor kapalı: gaz yok, devir sıfıra iner
+      this.rpm *= Math.exp(-dt / 0.35);
+      if (this.rpm < 5) this.rpm = 0;
+      this.audioLoad = 0;
+      this.limiter = false;
+      this.crank = 0;
+      return { rpm: this.rpm, load: 0, limiter: false };
+    }
+    let l = clamp(load, 0, 1);
+    if (this.crank > 0) {
+      this.crank -= dt;
+      l = Math.max(l, 0.38);
+    }
     const x = clamp(kmh / SPEC.topSpeedKmh, 0, 1);
     const base = ENGINE.idle + (ENGINE.redline - ENGINE.idle) * Math.pow(x, 0.8);
     const flare = l * 1900 * (1 - 0.75 * x);
@@ -95,9 +114,9 @@ export class VirtualEngine {
     if (this.limiter) target = ENGINE.limiter;
 
     // Gaz tepkisi: yukarı çok hızlı, aşağı biraz daha yumuşak (motor freni hissi)
-    const tau = target > this.rpm ? 0.085 : 0.26;
+    const tau = target > this.rpm ? (this.rpm < ENGINE.idle ? 0.12 : 0.085) : 0.26;
     this.rpm += (target - this.rpm) * (1 - Math.exp(-dt / tau));
-    this.rpm = clamp(this.rpm, ENGINE.idle * 0.95, ENGINE.limiter);
+    this.rpm = Math.min(this.rpm, ENGINE.limiter);
 
     // Ses için algısal yük: seyirde bile biraz "dolu", gaz kesikte 0 (patlamalar)
     const moving = kmh > 3;

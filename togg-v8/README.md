@@ -10,11 +10,13 @@ patlar, **185 km/s'de 8000 rpm kesiciye** dayanır. Vites geçişi yoktur.
 | --- | --- |
 | İvmeölçer (60 Hz) | Anlık ileri ivme. Telefonun araçtaki yönü, GPS hız değişimiyle korelasyondan **otomatik öğrenilir** (ilk birkaç hızlanma). |
 | GPS (1 Hz) | Hızı Kalman filtresiyle düzeltir; ivmeölçer sapmasını tahmin eder, gecikmeyi telafi eder. İrtifadan yol eğimi hesaplanır. |
-| Gaz tepkisi | İvmedeki ani değişim (jerk) ile 70 ms ileri tahmin: süzgeç gecikmesi telafi edilir, gaza basınca ses hemen kalkar. |
+| Kalibrasyon botu | GPS hızından gerçek ivmeyi (dv/dt) ve viraj ivmesini (hız × yön değişimi) hesaplar; telefon sensörünün ölçek ve sapmasını, sağ/sol yönünü sürüş boyunca öğrenip düzeltir. Yol titreşimine göre süzgeci ve gaz ileri tahminini ayarlar. Ayarlar ekranında ilerlemesi ve bulduğu değerler görünür. |
+| Gaz tepkisi | İvmedeki ani değişim (jerk) ile 40-70 ms ileri tahmin: süzgeç gecikmesi telafi edilir, gaza basınca ses hemen kalkar. Motor kapalıyken gaz yok, devir 0. |
+| Kadranlar | Togg kadran uygulaması tarzında iki yuvarlak dijital kadran: hız (dış halkada devir, kırmızı bölge 7800) ve G-metre (0,25 / 0,5 / 0,75 / 1 g halkaları; top hissedilen kuvvet yönünde: frende ileri, gazda geri, sağa dönüşte sola). |
 | Gösterge farkı | Araç göstergesi gerçek hızdan biraz fazla gösterir; ayardan (0 - +8 %) eşitlenir, 185 km/s kesici de buna göre çalışır. |
 | Araç modeli | 160 kW, 350 Nm, ~2200 kg, Cd 0,28, 235/50 R19, redüksiyon 10,5 (0-100 = 7,7 sn, resmi 7,6-7,8 sn). Göstergedeki kW motor mili gücüdür (tam gazda 160 kW). İvme + direnç kuvvetleri, motor yüküne (gaz pedalına) çevrilir. |
 | Sanal motor | Tek uzun vites: 850 rpm rölanti → 7800 rpm @ 185 km/s, gaz verince devir fırlar (launch flare), 185'te kesici. |
-| Ses | AudioWorklet'te örnek başına sentez: 1-8-7-2-6-5-4-3 ateşleme sırası, bank başına ayrı manifold/egzoz borusu rezonansı, X-pipe, rölantide kam düzensizliği, yükle açılan susturucu, gaz kesince ralli tipi (anti-lag) patlama serileri, şiddeti "Patlama" ayarıyla. Ses dosyası yok, tamamen hesaplanıyor. |
+| Ses | AudioWorklet'te örnek başına sentez: 1-8-7-2-6-5-4-3 ateşleme sırası, bank başına ayrı manifold/egzoz borusu rezonansı, X-pipe, rölantide kam düzensizliği, yükle açılan susturucu. Gaz kesince gerçek patlama kayıtları (aşağıda), şiddeti "Patlama" ayarıyla. |
 
 ## Telefonda açmak
 
@@ -31,15 +33,10 @@ Açtıktan sonra "Ana ekrana ekle" ile tam ekran uygulama gibi kullanılır.
 
 1. Telefonu tutucuya sabitle (dik ya da yatay, fark etmez).
 2. **Motoru çalıştır**: hareket ve konum izni ver (iPhone'da hareket izni ayrıca sorulur).
-3. Sür. Üstteki çip "Sensör kalibre" olunca ileri yön öğrenilmiştir.
-4. İsteğe bağlı **Gösterge farkı** ("Nasıl çalışır, ayarlar" altında): sabit hızda giderken bir yolcu
-   telefondaki hızı araç göstergesiyle karşılaştırıp eşit olana kadar artırsın.
-5. İsteğe bağlı **Gerçek patlama kaydı yükle**: gerçek bir arabanın patlama / ralli anti-lag
-   kaydını (ses ya da video dosyası) seç. Uygulama içindeki her patlamayı otomatik bulup ayırır
-   (en yüksek 24 tanesi), gaz kesince sentetik patlamalar yerine bunları çalar. Kayıt telefonda
-   saklanır. Lisansı serbest kayıt için Freesound'da "backfire", "exhaust pops", "anti lag"
-   aratıp lisans filtresini **CC0** seçebilirsin. "Sentetiğe dön" ile eski haline döner.
-6. **Garaj** modu: araç dururken sesi denemek için. Pedalı basılı tut, yukarı kaydırdıkça gaz artar.
+3. Sür. Üstteki "Bot" çipi "Bot hazır" olunca kalibrasyon tamamdır (birkaç hızlanma, fren ve viraj).
+4. Sağ üstteki **ayar** düğmesi: ses, patlama şiddeti, gösterge farkı ve botun durumu.
+   Telefonu tutucuda çevirirsen "yeniden öğren"e bas (büyük dönüşleri bot kendisi de fark eder).
+5. **Garaj** modu: araç dururken sesi denemek için. Motoru çalıştır, pedala basılı tut, sağa kaydırdıkça gaz artar.
 
 Not: Bluetooth hoparlör 150-250 ms gecikme ekleyebilir; en keskin gaz tepkisi
 telefon hoparlörü veya kablolu (AUX/USB) bağlantıyla olur.
@@ -57,16 +54,16 @@ Gaz kesince ve kesicide çalan patlamalar **gerçek kayıtlardır** (Freesound, 
 
 `tools/build_pops.py` kayıtları indirir, her patlamayı ayırır, çoklu patlama içeren parçaları eler,
 arka plan uğultusunu doğal bir sönümle temizler ve `sounds/pops.wav` + `sounds/pops.json` üretir.
-"Kendi patlama kaydını yükle" ile bunların yerine kendi kaydın kullanılabilir.
 
 ## Dosyalar
 
 - `index.html`: arayüz
-- `js/app.js`: sensörler, döngü, göstergeler
+- `js/app.js`: sensörler, döngü
+- `js/gauges.js`: hız ve G-metre kadranları
+- `js/bot.js`: kalibrasyon botu
 - `js/vehicle.js`: Togg modeli, yük tahmini, sanal devir
 - `js/fusion.js`: Kalman filtresi, eksen öğrenme, eğim
 - `js/engine-dsp.js` + `js/engine-worklet.js` + `js/audio.js`: V8 ses sentezi
-- `js/pops.js`: kayıttan patlama ayıklama, kalıcı saklama
 - `sounds/pops.wav`, `sounds/pops.json`: varsayılan gerçek patlama kütüphanesi
 - `tools/build_pops.py`: kütüphaneyi Freesound CC0 kayıtlarından üretir
 
@@ -77,5 +74,6 @@ node togg-v8/test/sim.mjs
 ```
 
 0-100 süresi, son hız, sensör füzyonu (eğik telefon, sapmalı/gürültülü ivmeölçer,
-gecikmeli GPS) ve ses motoru (rölanti, seyir, tam gaz, kesici, patlama) kontrol edilir;
+gecikmeli GPS), kalibrasyon botu (ölçek/sapma hatalı ve ters takılı sensör), motor kapalıyken
+gaz kilidi ve ses motoru (rölanti, seyir, tam gaz, kesici, patlama) kontrol edilir;
 örnek sesler `togg-v8/test/out/*.wav` olarak yazılır.

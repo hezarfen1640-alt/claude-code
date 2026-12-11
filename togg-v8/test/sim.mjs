@@ -2,7 +2,7 @@
 import { SPEC, simulateAccel, estimateLoad, VirtualEngine } from '../js/vehicle.js';
 import { SpeedFusion, AxisLearner } from '../js/fusion.js';
 import { EngineDSP } from '../js/engine-dsp.js';
-import { slicePops } from '../js/pops.js';
+import { CalibrationBot } from '../js/bot.js';
 import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 
 let fails = 0;
@@ -98,6 +98,13 @@ const check = (name, ok, info) => {
   check('185 km/s kesici', r.limiter && r.rpm > 7950, `${r.rpm.toFixed(0)} rpm`);
   for (let i = 0; i < 300; i++) r = eng.update(1 / 60, 0, 0);
   check('rölanti', Math.abs(r.rpm - 850) < 20, `${r.rpm.toFixed(0)} rpm`);
+  for (let i = 0; i < 180; i++) r = eng.update(1 / 60, 60, 1, false);
+  check('motor kapalıyken gaz yemiyor', r.rpm === 0 && r.load === 0 && !r.limiter, `${r.rpm.toFixed(0)} rpm, yük ${r.load}`);
+  const e2 = new VirtualEngine();
+  e2.start();
+  let peak = 0;
+  for (let i = 0; i < 180; i++) { r = e2.update(1 / 60, 0, 0); peak = Math.max(peak, r.rpm); }
+  check('marş: 0 rpm\'den kalkış ve rölanti', peak > 1300 && peak < 2600 && Math.abs(r.rpm - 850) < 60, `tepe ${peak.toFixed(0)} rpm, 3 sn sonra ${r.rpm.toFixed(0)} rpm`);
 
   const sr = 48000;
   const cases = [
@@ -153,37 +160,46 @@ const check = (name, ok, info) => {
   }
 }
 
-// 4) Gerçek kayıttan patlama ayıklama (sentetik "kayıt": gürültü + 6 patlama)
+// 4) Kalibrasyon botu: ölçek/sapmalı IMU, ters takılmış yanal eksen, gecikmeli gürültülü GPS
 {
-  const sr = 48000, n = sr * 3;
-  const x = new Float32Array(n);
-  let seed = 3;
-  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
-  for (let i = 0; i < n; i++) x[i] = 0.02 * rnd();
-  const times = [0.3, 0.62, 0.71, 1.2, 1.9, 2.5], amps = [1, 0.6, 0.8, 0.9, 0.5, 0.7];
-  times.forEach((t, k) => {
-    const s0 = Math.round(t * sr);
-    for (let i = 0; i < sr * 0.12 && s0 + i < n; i++) {
-      const e = Math.exp(-i / (sr * 0.025));
-      x[s0 + i] += amps[k] * e * (0.6 * rnd() + 0.4 * Math.sin((2 * Math.PI * 90 * i) / sr));
+  const rnd = (() => { let s = 11; return () => ((s = (s * 16807) % 2147483647) / 2147483647); })();
+  const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
+  const bot = new CalibrationBot();
+  const dt = 1 / 60;
+  let v = 0, h = 0, t = 0, nextGps = 1, e0 = 0, e1 = 0, l0 = 0, l1 = 0, n = 0;
+  const hist = [];
+  const prof = (t) => (t % 40 < 8 ? 2.4 : t % 40 < 20 ? 0.3 * Math.sin(t) : t % 40 < 26 ? -2.2 : 0.6 * Math.sin(t / 2));
+  while (t < 300) {
+    let a = prof(t);
+    if (v < 1 && a < 0) a = 0;
+    v = Math.max(0, v + a * dt);
+    const lat = v > 5 ? 2.5 * Math.sin(t / 6) : 0;           // sağ +
+    h += (v > 0.5 ? lat / v : 0) * dt * 180 / Math.PI;       // derece, saat yönü
+    t += dt;
+    const imuF = 0.9 * a + 0.3 + 0.3 * gauss();
+    const imuL = -1.0 * lat + 0.3 * gauss();                 // ters yön
+    bot.imu(t, imuF, imuL, dt);
+    hist.push([t, v, h]);
+    if (t >= nextGps) {
+      nextGps += 1;
+      const lag = hist.find((g) => g[0] >= t - 0.3) || hist[0];
+      bot.gps(lag[0], Math.max(0, lag[1] + 0.2 * gauss()), (lag[2] % 360 + 360) % 360 + 1.5 * gauss());
+      while (hist.length && hist[0][0] < t - 2) hist.shift();
     }
-  });
-  const sl = slicePops(x, sr);
-  const okLen = sl.every((b) => b.length > sr * 0.02 && b.length < sr * 0.31);
-  const pk = Math.max(...sl.map((b) => Math.max(...b.map(Math.abs))));
-  check('kayıttan patlama ayıklama', sl.length === 6 && okLen && pk <= 0.91, `${sl.length} patlama, uzunluklar ${sl.map((b) => Math.round((b.length / sr) * 1000)).join('/')} ms`);
-
-  // DSP kayıtları çalabiliyor mu
-  const d = new EngineDSP(sr);
-  d.set({ on: true, volume: 1, rpm: 4200, load: 1, samples: sl });
-  d.rpm = 4200; d.on = 1; d.load = 1;
-  const L = new Float32Array(sr * 2), R = new Float32Array(sr * 2);
-  for (let i = 0; i < L.length; i += 128) {
-    if (i <= sr / 2 && i + 128 > sr / 2) d.set({ load: 0 });
-    d.process(L.subarray(i, i + 128), R.subarray(i, i + 128));
+    if (t > 150) {
+      const sysF = 0.9 * a + 0.3; // gürültüsüz kısım: sistematik hata
+      e0 += (sysF - a) ** 2; e1 += (bot.fwd(sysF) - a) ** 2;
+      l0 += (imuL - lat) ** 2; l1 += (bot.lat(imuL) - lat) ** 2; n++;
+    }
   }
-  const peak = Math.max(...L.subarray(sr / 2).map(Math.abs));
-  check('kayıtlı patlamalar çalınıyor', d.popCount >= 8 && peak < 1 && L.every(Number.isFinite), `${d.popCount} patlama / 1,5 sn, tepe ${peak.toFixed(2)}`);
+  const r0 = Math.sqrt(e0 / n), r1 = Math.sqrt(e1 / n);
+  check('bot ileri ivme düzeltmesi', r1 < 0.3 * r0 && Math.abs(bot.scale - 1 / 0.9) < 0.08 && Math.abs(bot.bias + 0.33) < 0.12,
+    `sistematik hata ${r0.toFixed(2)} -> ${r1.toFixed(2)} m/s², ölçek ${bot.scale.toFixed(3)}, sapma ${bot.bias.toFixed(2)}`);
+  check('bot yanal yön öğrenme', bot.latSign === -1 && Math.sqrt(l1 / n) < 0.5 * Math.sqrt(l0 / n) && bot.progress > 0.95,
+    `işaret ${bot.latSign}, ölçek ${bot.latScale.toFixed(2)}, hata ${Math.sqrt(l0 / n).toFixed(2)} -> ${Math.sqrt(l1 / n).toFixed(2)}, ilerleme ${bot.progress.toFixed(2)}, ${(bot.errG * 1000).toFixed(0)} mg`);
+  const b2 = new CalibrationBot();
+  for (let i = 0; i < 600; i++) b2.imu(i / 60, 1.2 * Math.sin(i * 2.1), 0, 1 / 60);
+  check('bot titreşim ayarı', b2.tune.lead < 0.07 && b2.tune.tau > bot.tune.tau, `titreşim ${b2.vibration.toFixed(2)} -> tau ${b2.tune.tau.toFixed(3)} lead ${b2.tune.lead}; sakin: tau ${bot.tune.tau.toFixed(3)} lead ${bot.tune.lead}`);
 }
 
 // 5) Varsayılan gerçek patlama kütüphanesi (sounds/pops.wav + pops.json)

@@ -24,6 +24,7 @@ export class AxisLearner {
   }
 
   reset() {
+    this.epoch = (this.epoch || 0) + 1; // her sıfırlamada artar (bot da sıfırlanır)
     this.up = null;          // birim yerçekimi ekseni (cihaz koordinatı)
     this.refUp = null;       // öğrenme başladığındaki yerçekimi ekseni
     this.M = [0, 0, 0];      // Σ h̄ · dv/dt
@@ -103,6 +104,14 @@ export class AxisLearner {
   /** İleri yöndeki ivme (m/s²) */
   forwardAccel(lin) {
     return dot(lin, this.forward());
+  }
+
+  /** Yanal ivme (m/s²); işareti cihaza göre değişebilir, kalibrasyon botu öğrenir */
+  lateralAccel(lin) {
+    const up = this.up || [0, 1, 0];
+    const f = this.forward();
+    const l = [up[1] * f[2] - up[2] * f[1], up[2] * f[0] - up[0] * f[2], up[0] * f[1] - up[1] * f[0]];
+    return dot(lin, unit(l));
   }
 }
 

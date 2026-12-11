@@ -106,7 +106,7 @@ dl.spec dt{color:var(--mute)}dl.spec dd{margin:0;color:var(--ink);font-variant-n
   </section>
 
   <div class="power" aria-label="Güç barı">
-    <span>Rejen</span>
+    <span>Şarj</span>
     <div class="track"><b id="regenFill"></b><i id="powFill"></i></div>
     <output id="powTxt">0 kW</output>
   </div>
@@ -134,7 +134,7 @@ dl.spec dt{color:var(--mute)}dl.spec dd{margin:0;color:var(--ink);font-variant-n
       <li>Hız: ivmeölçer 60 Hz ile hızı anlık hesaplar, GPS (ve açıksa kamera) bunu Kalman filtresiyle düzeltir.</li>
       <li>Gaz: aracın ivmesi, kütle, hava ve yuvarlanma direnciyle motor yüküne çevrilir; kamerada güç barı okunursa doğrudan o kullanılır.</li>
       <li>Ses: vitessiz tek uzun vites, 850 rpm rölanti, 8000 rpm kesici. 185 km/s'de kesiciye dayanır. Gaz kesince patlamalar gelir.</li>
-      <li>Kamera: telefonu kadrana çevir, mavi kutuyu hız rakamlarına, turuncu kutuyu güç barına sürükle (köşeden büyüt). Araç dururken “Barı sıfırla”.</li>
+      <li>Kamera: kadranın orta bölümünü ekrana sığdır. Mavi kutuyu ortadaki hız rakamlarına, turuncu kutuyu sağdaki kavisli GÜÇ / ŞARJ barına oturt (köşeden boyutlandır). Beyaz kesikli çizgi barın sıfır noktası, sürükleyerek ayarlanır: üstü güç, altı şarj.</li>
       <li>Bluetooth ile araç hoparlörüne verirsen 150-250 ms gecikme olabilir; telefon hoparlörü ya da kablo en hızlısıdır.</li>
     </ul>
     <dl class="spec" id="spec"></dl>
@@ -147,8 +147,8 @@ dl.spec dt{color:var(--mute)}dl.spec dd{margin:0;color:var(--ink);font-variant-n
     <canvas id="overlay"></canvas>
   </div>
   <div class="bar">
-    <p id="camMsg">Mavi kutu: hız rakamları. Turuncu kutu: güç barı. Kutuyu sürükle, sağ alt köşeden boyutlandır.</p>
-    <button id="barZero" type="button">Barı sıfırla</button>
+    <p id="camMsg">Mavi kutu: ortadaki hız rakamları. Turuncu kutu: sağdaki GÜÇ / ŞARJ yayı, beyaz çizgi sıfır noktası. Kutuyu sürükle, sağ alt köşeden boyutlandır.</p>
+    <button id="barZero" type="button">Sıfırı bul (araç dururken)</button>
     <button id="barFlip" type="button">Bar yönünü çevir</button>
     <button id="camOff" type="button">Kamerayı kapat</button>
     <button id="camHide" type="button">Göstergelere dön</button>

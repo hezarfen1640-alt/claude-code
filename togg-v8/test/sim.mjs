@@ -2,6 +2,7 @@
 import { SPEC, simulateAccel, estimateLoad, VirtualEngine } from '../js/vehicle.js';
 import { SpeedFusion, AxisLearner } from '../js/fusion.js';
 import { EngineDSP } from '../js/engine-dsp.js';
+import { analyzeArc } from '../js/camera.js';
 import { writeFileSync, mkdirSync } from 'node:fs';
 
 let fails = 0;
@@ -115,7 +116,7 @@ const check = (name, ok, info) => {
     const L = new Float32Array(sr * 2), R = new Float32Array(sr * 2);
     const blk = 128;
     for (let i = 0; i < L.length; i += blk) {
-      if (name === 'overrun' && i <= sr / 2 && i + blk > sr / 2) d.set({ load: 0 });
+      if (name === 'overrun' && i <= sr / 2 && i + blk > sr / 2) d.set({ load: 0, rpm: 4200 });
       d.process(L.subarray(i, i + blk), R.subarray(i, i + blk));
     }
     let peak = 0, s2 = 0, nan = false;
@@ -136,6 +137,7 @@ const check = (name, ok, info) => {
       return Math.hypot(re, im) / (L.length - sr / 2);
     };
     const gF = goertzel(ff), gOff = goertzel(ff * 1.37);
+    if (name === 'overrun') check('patlama sıklığı', d.popCount >= 6 && d.popCount <= 22, `${d.popCount} patlama / 1,5 sn`);
     check(`ses ${name}`, !nan && peak < 1 && rms > 0.02, `rms ${rms.toFixed(3)} peak ${peak.toFixed(3)} ateşleme/komşu ${(gF / gOff).toFixed(1)}x`);
     // wav (16 bit stereo) dinlemek için
     const buf = Buffer.alloc(44 + L.length * 4);
@@ -149,6 +151,24 @@ const check = (name, ok, info) => {
     }
     writeFileSync(new URL(`./out/${name}.wav`, import.meta.url), buf);
   }
+}
+
+// 4) Togg GÜÇ / ŞARJ yayı okuma (sentetik profiller)
+{
+  const N = 120, z = 60;
+  const og = new Float32Array(N);
+  for (let i = z + 1; i <= z + 13; i++) og[i] = 0.75; // fotoğraftaki gibi küçük turuncu parça
+  const p1 = analyzeArc(og, null, 0.5);
+  check('güç barı küçük güç', Math.abs(p1 - 0.22) < 0.03, p1.toFixed(3));
+  const td = new Float32Array(N);
+  for (let i = z - 24; i <= z; i++) td[i] = 0.4;
+  const p2 = analyzeArc(new Float32Array(N), td, 0.5);
+  check('şarj (rejen) okuma', Math.abs(p2 + 0.4) < 0.03, p2.toFixed(3));
+  const p3 = analyzeArc(new Float32Array(N), new Float32Array(N), 0.5);
+  check('boş bar', p3 === 0, String(p3));
+  const far = new Float32Array(N);
+  for (let i = 5; i <= 12; i++) far[i] = 0.8; // sıfırdan uzak turuncu leke (yazı/ikon)
+  check('uzak leke yok sayılır', analyzeArc(far, null, 0.5) === 0, '0');
 }
 
 console.log(fails ? `\n${fails} test başarısız` : '\nTüm testler geçti');

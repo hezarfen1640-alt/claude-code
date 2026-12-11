@@ -1,15 +1,79 @@
 // İsteğe bağlı kamera: telefon kamerası sürücü kadranına tutulur.
 // - Mavi kutu: dijital hız rakamları -> Tesseract.js OCR (yalnız rakam)
-// - Turuncu kutu: güç barı -> doluluk oranı (piksel parlaklık profili)
+// - Turuncu kutu: Togg kadranının sağındaki kavisli GÜÇ / ŞARJ barı.
+//   Bar ortadaki sıfırdan yukarı (güç) ve aşağı (şarj/rejen) turuncu dolar.
 
 const TESS_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
-const KEY = 'togg-v8-rois';
+const KEY = 'togg-v8-rois-2';
 
+// Varsayılanlar: kadran (orta bölüm) kameraya sığdırıldığında Togg yerleşimi.
+// Hız rakamları ortada altta ("80"), GÜÇ/ŞARJ yayı sağda dikey.
 const DEFAULT_ROIS = {
-  speed: { x: 0.4, y: 0.38, w: 0.2, h: 0.16 },
-  bar: { x: 0.12, y: 0.72, w: 0.38, h: 0.07 },
+  speed: { x: 0.44, y: 0.68, w: 0.13, h: 0.18 },
+  bar: { x: 0.69, y: 0.04, w: 0.13, h: 0.78 },
+  barZero: 0.5,   // kutu içinde sıfır noktası (alttan oran)
   barFlip: false,
 };
+
+/** Turuncu (GÜÇ) skoru: gri iz, beyaz yazı ve mavi öğeler ~0 verir */
+export function orangeScore(r, g, b) {
+  if (r < 90) return 0;
+  return Math.max(0, r - b) / 255;
+}
+
+/** Turkuaz (ŞARJ) skoru */
+export function tealScore(r, g, b) {
+  if (g < 90) return 0;
+  return Math.max(0, Math.min(g, b) - r) / 255;
+}
+
+/** Sıfıra en yakın yanan bölge [başlangıç, bitiş] (N*12% içinde değilse null) */
+function runNear(prof, z, minPeak) {
+  const N = prof.length;
+  let mx = 0;
+  for (let i = 0; i < N; i++) if (prof[i] > mx) mx = prof[i];
+  if (mx < minPeak) return null;
+  const th = Math.max(minPeak * 0.9, 0.45 * mx);
+  const maxGap = Math.max(2, Math.round(N * 0.03));
+  const runs = [];
+  let start = -1, last = -1;
+  for (let i = 0; i < N; i++) {
+    if (prof[i] > th) {
+      if (start < 0 || i - last > maxGap + 1) {
+        if (start >= 0) runs.push([start, last]);
+        start = i;
+      }
+      last = i;
+    }
+  }
+  if (start >= 0) runs.push([start, last]);
+  let best = null, bestD = Infinity;
+  for (const r of runs) {
+    const d = z < r[0] ? r[0] - z : z > r[1] ? z - r[1] : 0;
+    if (d < bestD) { bestD = d; best = r; }
+  }
+  return best && bestD <= N * 0.12 ? best : null;
+}
+
+/**
+ * Çift yönlü GÜÇ / ŞARJ analizi. Profiller konum başına (0 = alt uç).
+ * orange: turuncu güç dolgusu; tealDiff: duruştaki görüntüye göre artan turkuaz
+ * (şarj). zero: sıfır noktası (0..1). Dönüş: +güç (0..1) veya -şarj (-1..0).
+ */
+export function analyzeArc(orange, tealDiff, zero) {
+  const N = orange.length;
+  const z = Math.round(zero * (N - 1));
+  let up = 0, down = 0;
+  const o = runNear(orange, z, 0.2);
+  if (o) {
+    if (o[1] > z) up = (o[1] - z) / Math.max(1, N - 1 - z);
+    if (o[0] < z) down = (z - o[0]) / Math.max(1, z);
+  }
+  const t = tealDiff ? runNear(tealDiff, z, 0.15) : null;
+  if (t && t[0] < z) down = Math.max(down, (z - t[0]) / Math.max(1, z));
+  if (up < 0.04 && down < 0.04) return 0;
+  return up >= down ? Math.min(1, up) : -Math.min(1, down);
+}
 
 function loadScript(src) {
   return new Promise((res, rej) => {
@@ -50,14 +114,13 @@ export class ClusterCamera {
     this.worker = null;
     this.stream = null;
     this.rois = this.load();
-    this.base = null;     // boş bar profili
-    this.hi = 0.5;
     this.work = document.createElement('canvas');
     this.wctx = this.work.getContext('2d', { willReadFrequently: true });
     this.barCv = document.createElement('canvas');
     this.bctx = this.barCv.getContext('2d', { willReadFrequently: true });
     this.lastSpeed = null;
     this.lastFill = 0;
+    this.tealBase = null;
     this.drag = null;
     this.bindPointer();
   }
@@ -65,7 +128,7 @@ export class ClusterCamera {
   load() {
     try {
       const r = JSON.parse(localStorage.getItem(KEY));
-      if (r && r.speed && r.bar) return r;
+      if (r && r.speed && r.bar) return { ...structuredClone(DEFAULT_ROIS), ...r };
     } catch (_) {}
     return structuredClone(DEFAULT_ROIS);
   }
@@ -175,62 +238,64 @@ export class ClusterCamera {
     }
   }
 
-  /** Güç barı profili: ana eksen boyunca parlaklık */
+  /** Güç barı profili: ana eksen boyunca (alttan üste / soldan sağa) turuncu skor.
+   *  Kavisli yay kutunun içinde kaydığı için her satırda en yüksek değer alınır. */
   barProfile() {
     const p = this.px(this.rois.bar);
     if (p.w < 4 || p.h < 4) return null;
-    const horiz = p.w >= p.h;
-    const N = 96, M = 10;
+    const vert = p.h >= p.w;
+    const N = 120, M = 24;
     const cv = this.barCv;
-    cv.width = horiz ? N : M;
-    cv.height = horiz ? M : N;
+    cv.width = vert ? M : N;
+    cv.height = vert ? N : M;
     this.bctx.drawImage(this.video, p.x, p.y, p.w, p.h, 0, 0, cv.width, cv.height);
     const d = this.bctx.getImageData(0, 0, cv.width, cv.height).data;
-    const prof = new Float32Array(N);
+    const orange = new Float32Array(N), teal = new Float32Array(N);
     for (let i = 0; i < N; i++) {
-      let s = 0;
+      let bo = 0, bt = 0;
       for (let j = 0; j < M; j++) {
-        // yatay: soldan sağa; dikey: alttan üste
-        const x = horiz ? i : j, y = horiz ? j : N - 1 - i;
+        const x = vert ? j : i, y = vert ? N - 1 - i : j;
         const k = (y * cv.width + x) * 4;
-        s += Math.max(d[k], d[k + 1], d[k + 2]) / 255;
+        const so = orangeScore(d[k], d[k + 1], d[k + 2]);
+        const st = tealScore(d[k], d[k + 1], d[k + 2]);
+        if (so > bo) bo = so;
+        if (st > bt) bt = st;
       }
-      prof[i] = s / M;
+      orange[i] = bo;
+      teal[i] = bt;
     }
-    if (this.rois.barFlip) prof.reverse();
-    return prof;
+    if (this.rois.barFlip) { orange.reverse(); teal.reverse(); }
+    return { orange, teal };
   }
 
-  /** Araç dururken (bar boşken) çağrılır */
+  /** Araç dururken: yanan bir parça varsa sıfır noktasını onun ortasına al */
   calibrateBar() {
-    const p = this.barProfile();
-    if (p) this.base = p;
+    const pr = this.barProfile();
+    if (!pr) return;
+    this.tealBase = pr.teal;
+    const prof = pr.orange;
+    let mx = 0;
+    for (const v of prof) mx = Math.max(mx, v);
+    if (mx < 0.2) return;
+    let s = 0, w = 0;
+    prof.forEach((v, i) => { if (v > 0.45 * mx) { s += i; w++; } });
+    if (w && w < prof.length * 0.15) {
+      this.rois.barZero = s / w / (prof.length - 1);
+      this.save();
+    }
   }
 
   barLoop() {
     if (!this.running) return;
     if (this.video.readyState >= 2) {
-      const prof = this.barProfile();
-      if (prof) {
-        const N = prof.length;
-        if (!this.base) this.base = prof.slice();
-        let mx = 0;
-        const diff = new Float32Array(N);
-        for (let i = 0; i < N; i++) {
-          diff[i] = prof[i] - this.base[i];
-          if (diff[i] > mx) mx = diff[i];
+      const pr = this.barProfile();
+      if (pr) {
+        let td = null;
+        if (this.tealBase && this.tealBase.length === pr.teal.length) {
+          td = pr.teal.map((v, i) => Math.max(0, v - this.tealBase[i]));
         }
-        this.hi = Math.max(mx, this.hi * 0.995, 0.15);
-        const th = Math.max(0.08, 0.35 * this.hi);
-        let last = -1, gap = 0;
-        for (let i = 0; i < N; i++) {
-          if (diff[i] > th) { last = i; gap = 0; }
-          else if (last >= 0 && ++gap > N * 0.08) break;
-          else if (last < 0 && i > N * 0.08) break; // baştan yanmıyorsa boş
-        }
-        const fill = last < 0 ? 0 : (last + 1) / N;
-        this.lastFill = fill;
-        this.onBar(fill, performance.now() / 1000);
+        this.lastFill = analyzeArc(pr.orange, td, this.rois.barZero);
+        this.onBar(this.lastFill, performance.now() / 1000);
       }
     }
     this.drawOverlay();
@@ -265,12 +330,36 @@ export class ClusterCamera {
       c.font = '600 14px system-ui, sans-serif';
       const txt = `${label}: ${val}`;
       const tw = c.measureText(txt).width;
-      c.fillRect(x, y - 24, tw + 12, 22);
+      const ly = y - 24 >= 0 ? y - 24 : y + h + 2; // üstte yer yoksa altına yaz
+      c.fillRect(x, ly, tw + 12, 22);
       c.fillStyle = '#0b0d10';
-      c.fillText(txt, x + 6, y - 8);
+      c.fillText(txt, x + 6, ly + 16);
     };
     box(this.rois.speed, '#5ec8e5', 'Hız', this.lastSpeed ?? '—');
-    box(this.rois.bar, '#ff8a3d', 'Güç', Math.round(this.lastFill * 100) + '%');
+    const f = this.lastFill;
+    box(this.rois.bar, '#ff8a3d', f < 0 ? 'Şarj' : 'Güç', Math.round(Math.abs(f) * 100) + '%');
+    // sıfır çizgisi (sürüklenebilir)
+    const zy = this.zeroY(v);
+    const r = this.rois.bar;
+    if (r.h >= r.w) {
+      c.strokeStyle = '#fff';
+      c.lineWidth = 2;
+      c.setLineDash([5, 4]);
+      c.beginPath();
+      c.moveTo(v.x + r.x * v.w - 8, zy);
+      c.lineTo(v.x + (r.x + r.w) * v.w + 8, zy);
+      c.stroke();
+      c.setLineDash([]);
+      c.fillStyle = '#fff';
+      c.fillText('0', v.x + (r.x + r.w) * v.w + 12, zy + 5);
+    }
+  }
+
+  /** Sıfır çizgisinin ekran y koordinatı (dikey bar) */
+  zeroY(v) {
+    const r = this.rois.bar;
+    const z = this.rois.barFlip ? 1 - this.rois.barZero : this.rois.barZero;
+    return v.y + (r.y + r.h * (1 - z)) * v.h;
   }
 
   bindPointer() {
@@ -278,6 +367,9 @@ export class ClusterCamera {
     const hit = (px, py) => {
       const v = this.viewRect();
       const nx = (px - v.x) / v.w, ny = (py - v.y) / v.h;
+      const rb = this.rois.bar;
+      if (rb.h >= rb.w && Math.abs(py - this.zeroY(v)) < 14 && nx >= rb.x - 0.03 && nx <= rb.x + rb.w + 0.03)
+        return { k: 'bar', mode: 'zero', nx, ny };
       for (const k of ['speed', 'bar']) {
         const r = this.rois[k];
         const hx = r.x + r.w, hy = r.y + r.h;
@@ -302,14 +394,17 @@ export class ClusterCamera {
       const nx = (e.clientX - b.left - v.x) / v.w, ny = (e.clientY - b.top - v.y) / v.h;
       const d = this.drag, r = this.rois[d.k], r0 = d.r0;
       const clamp = (x, a, z) => Math.max(a, Math.min(z, x));
-      if (d.mode === 'move') {
+      if (d.k === 'bar' && d.mode !== 'zero') this.tealBase = null;
+      if (d.mode === 'zero') {
+        const z = clamp(1 - (ny - r.y) / r.h, 0.05, 0.95);
+        this.rois.barZero = this.rois.barFlip ? 1 - z : z;
+      } else if (d.mode === 'move') {
         r.x = clamp(r0.x + nx - d.nx, 0, 1 - r.w);
         r.y = clamp(r0.y + ny - d.ny, 0, 1 - r.h);
       } else {
         r.w = clamp(r0.w + nx - d.nx, 0.03, 1 - r.x);
         r.h = clamp(r0.h + ny - d.ny, 0.02, 1 - r.y);
       }
-      if (d.k === 'bar') this.base = null;
       this.drawOverlay();
     });
     const end = () => {
@@ -322,7 +417,7 @@ export class ClusterCamera {
 
   flipBar() {
     this.rois.barFlip = !this.rois.barFlip;
-    this.base = null;
+    this.tealBase = null;
     this.save();
   }
 }

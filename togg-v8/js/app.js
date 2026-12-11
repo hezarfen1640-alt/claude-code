@@ -316,8 +316,11 @@ function tick() {
     if (v < 0.5 && aUse < 0.4) imuLoad = 0;
     load = imuLoad;
     if (S.bar && t - S.bar.t < 0.6) {
+      // Togg GÜÇ/ŞARJ barı: + güç, - şarj (rejen)
       const c = S.bar.fill;
-      load = c > 0.02 ? 0.65 * c + 0.35 * clamp(imuLoad, 0, 1) : Math.min(imuLoad, 0.05);
+      if (c > 0.02) load = 0.65 * c + 0.35 * clamp(imuLoad, 0, 1);
+      else if (c < -0.02) load = Math.min(c, imuLoad, 0);
+      else load = Math.min(imuLoad, 0.05);
     }
     kmh = v * 3.6 * S.k;
   }
@@ -431,11 +434,13 @@ function draw() {
     digital: String(Math.round(S.kmh)), unit: 'km/s',
   });
   const v = S.mode === 'garage' ? S.gv : fusion.v;
-  const pk = S.load >= 0 ? S.load * (maxTractiveForce(v) * Math.max(v, 0.5)) / 1000 : 0;
+  // motor mili gücü (160 kW tepe); tekerdeki güç bunun ~%97'si
+  const pk = Math.abs(S.load) * (maxTractiveForce(v) * Math.max(v, 0.5)) / SPEC.driveEff / 1000;
   const pw = clamp(S.load, 0, 1), rg = clamp(-S.load, 0, 1);
   $('powFill').style.width = pw * 82 + '%';
   $('regenFill').style.width = rg * 18 + '%';
-  $('powTxt').textContent = S.load >= 0 ? `${Math.round(Math.min(pk, SPEC.powerW / 1000))} kW` : 'rejen';
+  const kw = Math.round(Math.min(pk, SPEC.powerW / 1000));
+  $('powTxt').textContent = S.load >= 0 ? `${kw} kW` : `şarj ${kw} kW`;
   $('pedalFill').style.height = S.thr * 100 + '%';
 }
 

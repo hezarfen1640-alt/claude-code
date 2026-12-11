@@ -3,6 +3,7 @@ import { SPEC, simulateAccel, estimateLoad, VirtualEngine } from '../js/vehicle.
 import { SpeedFusion, AxisLearner } from '../js/fusion.js';
 import { EngineDSP } from '../js/engine-dsp.js';
 import { CalibrationBot } from '../js/bot.js';
+import { readNumber, glyphVector, findBall, ballScore } from '../js/screencam.js';
 import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 
 let fails = 0;
@@ -200,6 +201,100 @@ const check = (name, ok, info) => {
   const b2 = new CalibrationBot();
   for (let i = 0; i < 600; i++) b2.imu(i / 60, 1.2 * Math.sin(i * 2.1), 0, 1 / 60);
   check('bot titreşim ayarı', b2.tune.lead < 0.07 && b2.tune.tau > bot.tune.tau, `titreşim ${b2.vibration.toFixed(2)} -> tau ${b2.tune.tau.toFixed(3)} lead ${b2.tune.lead}; sakin: tau ${bot.tune.tau.toFixed(3)} lead ${bot.tune.lead}`);
+}
+
+// 4b) Kamera: Togg ekranından hız rakamı ve ivme topu okuma (sentetik ekran görüntüsü)
+{
+  // 7 parçalı benzeri basit rakam çizici (gerçek ekran yazı tipinin yerine)
+  const SEG = { 0: 'abcdef', 1: 'bc', 2: 'abged', 3: 'abgcd', 4: 'fgbc', 5: 'afgcd', 6: 'afgedc', 7: 'abc', 8: 'abcdefg', 9: 'abcdfg' };
+  const drawDigit = (img, W, d, x, y, w, h, th, val) => {
+    const segs = { a: [0, 0, 1, 0], b: [1, 0, 1, 0.5], c: [1, 0.5, 1, 1], d: [0, 1, 1, 1], e: [0, 0.5, 0, 1], f: [0, 0, 0, 0.5], g: [0, 0.5, 1, 0.5] };
+    for (const k of SEG[d]) {
+      const [x0, y0, x1, y1] = segs[k];
+      const X0 = x + x0 * w, Y0 = y + y0 * h, X1 = x + x1 * w, Y1 = y + y1 * h;
+      for (let py = Math.floor(Math.min(Y0, Y1) - th); py <= Math.max(Y0, Y1) + th; py++)
+        for (let px = Math.floor(Math.min(X0, X1) - th); px <= Math.max(X0, X1) + th; px++)
+          if (px >= 0 && py >= 0 && px < W && py < img.length / W) img[py * W + px] = val;
+    }
+  };
+  const render = (W, H, digits, dw, dh, th, bg, fg, noise, seed) => {
+    let s = seed;
+    const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
+    const img = new Uint8Array(W * H).fill(bg);
+    const pitch = dw + 2 * th + 3;
+    const x0 = (W - digits.length * pitch) / 2;
+    digits.forEach((d, i) => drawDigit(img, W, d, x0 + i * pitch, (H - dh) / 2 - 4, dw, dh, th, fg));
+    drawDigit(img, W, 1, W - 18, H - 14, 6, 9, 1, fg); // küçük "km/s" benzeri yazı
+    for (let i = 0; i < img.length; i++) img[i] = Math.max(0, Math.min(255, img[i] + (rnd() - 0.5) * noise));
+    return img;
+  };
+  // şablonlar: farklı boyut/kalınlıkta aynı yazı tipi
+  const T = {};
+  for (let d = 0; d < 10; d++) {
+    T[d] = [];
+    for (const [dw, dh, th] of [[18, 34, 2.5], [24, 44, 3.5]]) {
+      const W = 64, H = 64, img = new Uint8Array(W * H);
+      drawDigit(img, W, d, 20, 10, dw, dh, th, 1);
+      let x0 = W, y0 = H, x1 = 0, y1 = 0;
+      for (let i = 0; i < img.length; i++) if (img[i]) { const x = i % W, y = (i / W) | 0; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+      T[d].push(glyphVector(img, W, { x0, y0, x1, y1 }));
+    }
+  }
+  let ok = 0, n = 0;
+  const bad = [];
+  for (let k = 0; k < 60; k++) {
+    const val = (k * 37 + 3) % 200;
+    const digits = String(val).split('').map(Number);
+    const dark = k % 3 === 0;                // bazen koyu yazı / açık zemin
+    const img = render(160, 70, digits, 16 + (k % 4) * 2, 34 + (k % 5) * 3, 2 + (k % 3), dark ? 210 : 18, dark ? 30 : 235, 50, k + 1);
+    const r = readNumber(img, 160, 70, T);
+    n++;
+    if (r && r.value === val && r.conf > 0.35) ok++; else bad.push(`${val}->${r ? r.value + "@" + r.conf.toFixed(2) : "-"}`);
+  }
+  check('kamera: hız rakamı okuma', ok >= 58, `${ok}/${n} doğru ${bad.slice(0, 4).join(' ')}`);
+  // boş / düşük kontrastlı görüntü okunmamalı
+  const blank = new Uint8Array(160 * 70).fill(40);
+  check('kamera: boş ekranda okuma yok', readNumber(blank, 160, 70, T) === null, '');
+
+  // top: halkalar, artı işareti, büyük g yazısı ve iz arasında
+  const W = 120, R = 50, rgba = new Uint8ClampedArray(W * W * 4);
+  let err = 0, m = 0, miss = 0;
+  for (let k = 0; k < 40; k++) {
+    const bx = Math.cos(k * 0.7) * 0.8 * (k % 5) / 4, by = Math.sin(k * 1.3) * 0.7 * ((k + 2) % 5) / 4;
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const dx = x + 0.5 - W / 2, dy = y + 0.5 - W / 2, rr = Math.hypot(dx, dy);
+      let r = 10, g = 14, b = 18;
+      for (const q of [0.25, 0.5, 0.75, 1]) if (Math.abs(rr - q * R) < 0.8) { r = 60; g = 75; b = 90; }
+      if (Math.abs(dx) < 0.5 || Math.abs(dy) < 0.5) { r = 40; g = 50; b = 60; }
+      if (y > 80 && y < 92 && x > 45 && x < 75 && (x % 5 < 2 || y % 6 < 2)) { r = g = b = 240; } // g yazısı
+      const tx = W / 2 + bx * R * 0.8, ty = W / 2 + by * R * 0.8;
+      if (Math.hypot(x + 0.5 - tx, y + 0.5 - ty) < 2) { r = 30; g = 110; b = 100; } // iz
+      if (Math.hypot(x + 0.5 - (W / 2 + bx * R), y + 0.5 - (W / 2 + by * R)) < R * 0.075) { r = 200; g = 255; b = 240; }
+      const j = (y * W + x) * 4;
+      rgba[j] = r; rgba[j + 1] = g; rgba[j + 2] = b; rgba[j + 3] = 255;
+    }
+    const f = findBall(ballScore(rgba, W * W), W, R);
+    if (!f || f.q < 0.15) { miss++; continue; }
+    err += Math.hypot(f.x - bx, f.y - by); m++;
+  }
+  check('kamera: ivme topu bulma', miss === 0 && err / m < 0.03, `ortalama konum hatası ${(err / Math.max(1, m)).toFixed(3)} (dış halka = 1), kaçan ${miss}`);
+
+  // top ölçeği/yönü bilinmiyor: dış halka 0,5 g ve top ivme yönünde gidiyor (işaret ters)
+  const rnd = (() => { let s = 5; return () => ((s = (s * 16807) % 2147483647) / 2147483647); })();
+  const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
+  const cb = new CalibrationBot({ minScale: 0.2, maxScale: 3, signed: true });
+  let v = 0, t = 0, next = 1;
+  const hist = [];
+  while (t < 200) {
+    const a = t % 30 < 6 ? 2.2 : t % 30 < 12 ? 0 : t % 30 < 17 ? -2.0 : 0.3 * Math.sin(t);
+    v = Math.max(0, v + a * 0.0667);
+    t += 0.0667;
+    const yN = -a / (0.5 * 9.81) + 0.01 * gauss();     // ekrandaki topun konumu (aşağı +)
+    cb.imu(t, yN * 9.81, 0, 0.0667);
+    hist.push([t, v]);
+    if (t >= next) { next += 1; cb.gps(t, Math.max(0, v + 0.2 * gauss()), null); }
+  }
+  check('kamera topu ölçek/yön öğrenme', Math.abs(cb.scale + 0.5) < 0.08, `ölçek ${cb.scale.toFixed(2)} (beklenen -0,50: dış halka 0,5 g, ters yön)`);
 }
 
 // 5) Varsayılan gerçek patlama kütüphanesi (sounds/pops.wav + pops.json)

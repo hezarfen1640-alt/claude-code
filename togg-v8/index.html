@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <title>T10X V8 sanal egzoz</title>
-<meta name="claude:search" content="A single-screen phone web app that plays a synthesized V8 supercar exhaust sound for an electric SUV, driven by the phone's motion sensors and GPS. Two small round digital dials in a dark in-car style: a speedometer with a segmented rev ring, and a G-meter with four rings and a moving ball. A slim power bar, drive and garage modes with a hold-to-drive pedal, and a settings sheet with volume, backfire strength, speedometer offset and a calibration bot that learns acceleration from GPS speed.">
+<meta name="claude:search" content="A single-screen phone web app that plays a synthesized V8 supercar exhaust sound for an electric SUV, driven by the phone's motion sensors, GPS and optionally the camera reading the car's own on-screen speed and G-meter dials. Two small round digital dials in a dark in-car style: a speedometer with a segmented rev ring, and a G-meter with four rings and a moving ball. A slim power bar, drive and garage modes with a hold-to-drive pedal, and a settings sheet with volume, backfire strength, speedometer offset and a calibration bot that learns acceleration from GPS speed.">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -92,7 +92,22 @@ input[type=range]{width:100%;accent-color:var(--teal);height:36px;margin:0}
 dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 14px;margin:0;font-size:13px}
 dt{color:var(--mute)}dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
 .small{font-size:12px;color:var(--mute);margin:0}
-#relearn{min-height:44px}
+#relearn,#calOpen{min-height:44px}
+.icon[aria-pressed=true]{color:var(--teal);border-color:var(--teal)}
+.camvid{position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none}
+.cal{position:fixed;inset:0;z-index:20;background:#000;display:grid;grid-template-rows:auto minmax(0,1fr) auto;
+  padding:calc(env(safe-area-inset-top) + 8px) calc(env(safe-area-inset-right) + 10px) calc(env(safe-area-inset-bottom) + 10px) calc(env(safe-area-inset-left) + 10px);gap:8px}
+.cal[hidden]{display:none}
+.calTop{display:flex;gap:10px;align-items:center}
+.calTop p{flex:1;margin:0;font-size:15px}
+.calTop b{color:var(--teal)}
+.calView{position:relative;min-height:0;overflow:hidden;border-radius:12px;background:#0a0d10}
+.calView video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:1}
+.calView canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+.calBar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center}
+#calRead{font-size:14px;color:var(--mute);font-variant-numeric:tabular-nums}
+#calDone{background:var(--teal);border-color:var(--teal);color:#04201d}
+@media (max-width:420px){.brand{display:none}.chips{justify-content:flex-start}}
 
 @media (orientation:landscape) and (max-height:520px){
   .app{grid-template-columns:minmax(0,1fr) minmax(220px,34%);grid-template-rows:auto minmax(0,1fr);column-gap:14px}
@@ -110,9 +125,13 @@ dt{color:var(--mute)}dd{margin:0;text-align:right;font-variant-numeric:tabular-n
     <div class="brand">T10X <span>V8</span></div>
     <div class="chips" aria-live="polite">
       <span class="chip" id="cGps">GPS</span>
-      <span class="chip" id="cImu">Sensör</span>
-      <span class="chip" id="cBot">Bot</span>
+      <span class="chip" id="cImu">IMU</span>
+      <span class="chip" id="cBot">BOT</span>
+      <span class="chip" id="cCam">CAM</span>
     </div>
+    <button class="icon" id="camBtn" type="button" aria-label="Kamerayla Togg ekranını oku" aria-pressed="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a2 2 0 0 1 2-2h2l1.5-2h7L17 6h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.5" r="3.5"/></svg>
+    </button>
     <button class="icon" id="openSet" type="button" aria-label="Ayarlar">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
     </button>
@@ -155,6 +174,19 @@ dt{color:var(--mute)}dd{margin:0;text-align:right;font-variant-numeric:tabular-n
     <label class="set">Gösterge farkı <input id="kAdj" type="range" min="0" max="80" step="5" value="0"><output id="kOut">+0 %</output></label>
     <p class="hint">Sabit hızda araç göstergesiyle telefondaki hız aynı olana kadar artır; 185 km/s kesicisi de buna uyar.</p>
 
+    <section class="bot" aria-label="Togg ekranı okuma">
+      <h3>Togg ekranı (kamera) <output id="cState">kapalı</output></h3>
+      <p class="small">Telefon kamerası Togg ekranındaki kadran uygulamasını okur: hız rakamı ve ivme topu. Bot, bunlarla telefonun hızını, gösterge farkını ve sensörünü aracın kendi değerlerine eşitler.</p>
+      <dl>
+        <dt>Okunan hız</dt><dd id="cSpd">-</dd>
+        <dt>Togg yazı tipi</dt><dd id="cFont">-</dd>
+        <dt>Gösterge farkı</dt><dd id="cK">-</dd>
+        <dt>İvme topu</dt><dd id="cBall">-</dd>
+        <dt>İşlem süresi</dt><dd id="cMs">-</dd>
+      </dl>
+      <button id="calOpen" type="button">Kamerayı Togg ekranına ayarla</button>
+    </section>
+
     <section class="bot" aria-label="Kalibrasyon botu">
       <h3>Kalibrasyon botu <output id="bPct">%0</output></h3>
       <div class="bar"><i id="bBar"></i></div>
@@ -171,6 +203,21 @@ dt{color:var(--mute)}dd{margin:0;text-align:right;font-variant-numeric:tabular-n
     <p class="small">Togg T10X V2 RWD · 160 kW · 350 Nm · 0-100 km/s 7,7 sn · 185 km/s. Sanal crossplane V8, vitessiz, 8000 rpm kesici.</p>
   </div>
 </dialog>
+
+<div id="camCal" class="cal" hidden>
+  <div class="calTop">
+    <p id="calStep"></p>
+    <button class="icon" id="calClose" type="button" aria-label="Kapat">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="calView" id="calView"><canvas id="calCv" aria-label="Kamera görüntüsü: işaretlemek için dokun"></canvas></div>
+  <div class="calBar">
+    <span id="calRead"></span>
+    <button id="calSkip" type="button">Atla</button>
+    <button id="calDone" type="button">Kaydet</button>
+  </div>
+</div>
 
 <script type="module" src="js/app.js"></script>
 </body>

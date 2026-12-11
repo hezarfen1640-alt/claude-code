@@ -7,7 +7,11 @@
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 
 export class CalibrationBot {
-  constructor() {
+  /** opts: {minScale, maxScale, signed} — kamera topu için geniş aralık ve öğrenilen yön */
+  constructor(opts = {}) {
+    this.minScale = opts.minScale ?? 0.75;
+    this.maxScale = opts.maxScale ?? 1.3;
+    this.signed = !!opts.signed;
     this.reset();
   }
 
@@ -15,6 +19,7 @@ export class CalibrationBot {
     this.th = [1, 0];               // [ölçek, sapma]
     this.P = [[4, 0], [0, 1]];
     this.nL = 0;                    // ileri/geri ölçüm sayısı
+    this.nR = 0;                    // kamera (Togg ekranı) referans ölçüm sayısı
     this.res = 0.25;                // kalan hata² (m/s²)² EMA
     this.latXY = 0; this.latXX = 0; this.latN = 0;
     this.hist = [];                 // [t, ileri, yanal]
@@ -53,18 +58,7 @@ export class CalibrationBot {
 
     // ileri/geri: RLS, unutma katsayısı 0.99
     if (Math.max(v, prev.v) > 2) {
-      const y = (v - prev.v) / dt;
-      const phi = [x, 1], P = this.P, lam = 0.99;
-      const Pphi = [P[0][0] * phi[0] + P[0][1], P[1][0] * phi[0] + P[1][1]];
-      const den = lam + phi[0] * Pphi[0] + Pphi[1];
-      const k = [Pphi[0] / den, Pphi[1] / den];
-      const e = y - (this.th[0] * x + this.th[1]);
-      this.th = [this.th[0] + k[0] * e, this.th[1] + k[1] * e];
-      this.P = [
-        [(P[0][0] - k[0] * Pphi[0]) / lam, (P[0][1] - k[0] * Pphi[1]) / lam],
-        [(P[1][0] - k[1] * Pphi[0]) / lam, (P[1][1] - k[1] * Pphi[1]) / lam],
-      ];
-      if (this.nL >= 6) this.res += (e * e - this.res) * 0.1;
+      this.fit(x, (v - prev.v) / dt, 0.99);
       this.nL++;
     }
 
@@ -80,8 +74,49 @@ export class CalibrationBot {
     }
   }
 
-  get scale() { return this.nL >= 6 ? clamp(this.th[0], 0.75, 1.3) : 1; }
-  get bias() { return this.nL >= 6 ? clamp(this.th[1], -0.8, 0.8) : 0; }
+  /** Unutmalı en küçük kareler: y ≈ ölçek · x + sapma */
+  fit(x, y, lam) {
+    const phi = [x, 1], P = this.P;
+    const Pphi = [P[0][0] * phi[0] + P[0][1], P[1][0] * phi[0] + P[1][1]];
+    const den = lam + phi[0] * Pphi[0] + Pphi[1];
+    const k = [Pphi[0] / den, Pphi[1] / den];
+    const e = y - (this.th[0] * x + this.th[1]);
+    this.th = [this.th[0] + k[0] * e, this.th[1] + k[1] * e];
+    this.P = [
+      [(P[0][0] - k[0] * Pphi[0]) / lam, (P[0][1] - k[0] * Pphi[1]) / lam],
+      [(P[1][0] - k[1] * Pphi[0]) / lam, (P[1][1] - k[1] * Pphi[1]) / lam],
+    ];
+    if (this.nL + this.nR >= 6) this.res += (e * e - this.res) * 0.05;
+  }
+
+  /**
+   * Yüksek hızlı referans: Togg ekranından okunan aracın kendi ivmesi (m/s², ileri, sağ +).
+   * tMeas: o ivmenin gerçek zamanı. GPS'ten çok daha sık geldiği için bot hızlı öğrenir.
+   */
+  ref(tMeas, aF, aL) {
+    const m = this.mean(tMeas - 0.15, tMeas + 0.05);
+    if (!m) return;
+    if (Math.abs(aF) > 0.25 || Math.abs(m[0]) > 0.25) {
+      this.fit(m[0], aF, 0.997);
+      this.nR++;
+    }
+    if (Math.abs(aL) > 0.6) {
+      // kısa pencere: tek okuma daha az ağırlık taşısın
+      this.latXY += 0.25 * m[1] * aL;
+      this.latXX += 0.25 * m[1] * m[1];
+      this.latN += 0.25;
+    }
+  }
+
+  get learned() { return this.nL + this.nR / 8 >= 6; }
+
+  get scale() {
+    if (!this.learned) return 1;
+    const t = this.th[0];
+    if (!this.signed) return clamp(t, this.minScale, this.maxScale);
+    return (t < 0 ? -1 : 1) * clamp(Math.abs(t), this.minScale, this.maxScale);
+  }
+  get bias() { return this.learned ? clamp(this.th[1], -0.8, 0.8) : 0; }
   get latSign() { return this.latXY >= 0 ? 1 : -1; }
   get latScale() { return this.latN >= 4 && this.latXX > 0 ? clamp(Math.abs(this.latXY) / this.latXX, 0.7, 1.3) : 1; }
 
@@ -91,7 +126,7 @@ export class CalibrationBot {
   lat(aL) { return this.latSign * this.latScale * aL; }
 
   /** 0..1 öğrenme ilerlemesi */
-  get progress() { return Math.min(1, this.nL / 15) * 0.7 + Math.min(1, this.latN / 6) * 0.3; }
+  get progress() { return Math.min(1, (this.nL + this.nR / 8) / 15) * 0.7 + Math.min(1, this.latN / 6) * 0.3; }
   /** Tahmin hatası (g) */
   get errG() { return Math.sqrt(this.res) / 9.81; }
   /** Titreşim (m/s² rms) */

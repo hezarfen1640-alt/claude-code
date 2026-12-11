@@ -116,7 +116,9 @@ export class EngineDSP {
     this.popK = 0; this.crackEnv = 0; this.popGap = 1e9; this.popCount = 0;
     this.popLevel = 0.85; // 0 = sessiz, 1 = tam ralli anti-lag
     this.popDur = 3.7;
-    this.samples = [];    // gerçek kayıttan ayıklanmış patlamalar
+    this.samples = [];    // gerçek kayıttan ayıklanmış patlamalar (keskin "çat")
+    this.booms = [];      // derin, bas patlamalar ("güm"); büyük patlamalarda katmanlanır
+    this.lastBoom = -1;
     this.voices = [];     // çalan kayıt sesleri {buf, pos, rate, gain}
     this.lastSmp = -1;
     this.burst = 0;       // seri patlamada kalan adet
@@ -139,6 +141,7 @@ export class EngineDSP {
     if (p.on != null) this.onT = p.on ? 1 : 0;
     if (p.samples) {
       this.samples = p.samples.filter((b) => b && b.length > 8);
+      this.booms = (p.booms || []).filter((b) => b && b.length > 8);
       this.voices = [];
     }
     if (p.pops != null) {
@@ -173,7 +176,7 @@ export class EngineDSP {
         // patlama/sn (gerçek kayıtların kendi kuyruğu olduğu için biraz daha seyrek)
         const rate = L * (6 + 18 * frac) * Math.min(1, (this.rpm - 1500) / 1500) * (this.samples.length ? 0.6 : 1);
         const firingHz = (this.rpm / 60) * 4;
-        if (gapS > 0.03 && Math.random() < rate / firingHz) {
+        if (gapS > (this.samples.length ? 0.05 : 0.03) && Math.random() < rate / firingHz) {
           this.popShot(L);
           // seri: 2-4 patlama art arda (ra-ta-ta)
           if (Math.random() < 0.45 * L) this.burst = 1 + Math.floor(Math.random() * 3);
@@ -192,18 +195,26 @@ export class EngineDSP {
   popShot(L) {
     const big = Math.random() < 0.15 + 0.35 * L;
     const a = big ? 1.2 + 0.4 * Math.random() : 0.5 + 0.4 * Math.random();
-    this.burstGap = 0.03 + 0.035 * Math.random();
-    this.triggerPop(a * (0.4 + 0.6 * L));
+    // gerçek anti-lag serilerinde patlamalar ~60-130 ms arayla gelir
+    this.burstGap = this.samples.length ? 0.06 + 0.07 * Math.random() : 0.03 + 0.035 * Math.random();
+    this.triggerPop(a * (0.4 + 0.6 * L), big);
   }
 
-  triggerPop(a) {
+  /** Kayıttan bir patlama çal (aynısını art arda seçme), hafif perde/şiddet farkıyla */
+  playSample(list, last, gain) {
+    let k = Math.floor(Math.random() * list.length);
+    if (k === last && list.length > 1) k = (k + 1) % list.length;
+    if (this.voices.length >= 6) this.voices.shift();
+    this.voices.push({ buf: list[k], pos: 0, rate: 0.94 + 0.12 * Math.random(), gain });
+    return k;
+  }
+
+  triggerPop(a, big = false) {
     if (this.samples.length) {
-      // gerçek kayıt: rastgele bir patlama, hafif perde/şiddet farkıyla
-      let k = Math.floor(Math.random() * this.samples.length);
-      if (k === this.lastSmp && this.samples.length > 1) k = (k + 1) % this.samples.length;
-      this.lastSmp = k;
-      if (this.voices.length >= 4) this.voices.shift();
-      this.voices.push({ buf: this.samples[k], pos: 0, rate: 0.93 + 0.14 * Math.random(), gain: Math.min(1.3, a) * 0.75 });
+      const g = Math.min(1.3, a) * 0.75;
+      this.lastSmp = this.playSample(this.samples, this.lastSmp, big && this.booms.length ? g * 0.7 : g);
+      // büyük patlama: altına derin "güm" katmanı -> dolgun "BAM"
+      if (big && this.booms.length) this.lastBoom = this.playSample(this.booms, this.lastBoom, g * 0.85);
       this.popGap = 0;
       this.popCount++;
       return;

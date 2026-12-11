@@ -272,8 +272,27 @@ $('pops').oninput = (e) => {
   try { localStorage.setItem('togg-v8-pops', String(S.pops)); } catch (_) {}
 };
 
-// ---------- gerçek patlama kaydı ----------
+// ---------- gerçek patlama kayıtları ----------
+// Varsayılan: Freesound'dan CC0 ralli anti-lag / egzoz patlaması kayıtları
+// (sounds/pops.wav + pops.json, tools/build_pops.py ile üretildi).
+// Kullanıcı kendi kaydını yüklerse o kullanılır.
 let popsLoaded = false;
+const DEFAULT_MSG = 'Gerçek ralli anti-lag ve egzoz patlaması kayıtları kullanılıyor. İstersen kendi kaydını (ses ya da video) yükle.';
+
+async function useDefaultPops() {
+  await audio.start();
+  const [ix, wav] = await Promise.all([
+    fetch(new URL('../sounds/pops.json', import.meta.url)).then((r) => r.json()),
+    fetch(new URL('../sounds/pops.wav', import.meta.url)).then((r) => r.arrayBuffer()),
+  ]);
+  const dec = await audio.ctx.decodeAudioData(wav);
+  const data = dec.getChannelData(0), k = dec.sampleRate / ix.sr;
+  const cut = (list) => list.map(([a, n]) => data.slice(Math.round(a * k), Math.round((a + n) * k)));
+  audio.send({ samples: cut(ix.crack), booms: cut(ix.boom) });
+  popsLoaded = true;
+  $('popMsg').textContent = DEFAULT_MSG;
+  $('popReset').hidden = true;
+}
 
 async function usePopRecording(buf, name) {
   await audio.start(); // çözümleme için ses bağlamı gerekir (motor kapalıysa sessiz kalır)
@@ -282,24 +301,28 @@ async function usePopRecording(buf, name) {
   for (let i = 0; i < decoded.numberOfChannels; i++) ch.push(decoded.getChannelData(i));
   const slices = slicePops(mixdown(ch), decoded.sampleRate);
   if (!slices.length) throw new Error('kayıtta belirgin patlama bulunamadı');
-  audio.send({ samples: slices });
+  audio.send({ samples: slices, booms: [] });
   popsLoaded = true;
-  $('popMsg').textContent = `${slices.length} gerçek patlama yüklendi (${name}). Gaz kesince bunlar çalınır.`;
+  $('popMsg').textContent = `${slices.length} patlama senin kaydından yüklendi (${name}). Gaz kesince bunlar çalınır.`;
   $('popReset').hidden = false;
   return slices.length;
 }
 
 async function restorePops() {
   const rec = await loadFile('pops');
-  if (!rec) return;
   try {
-    await usePopRecording(rec.buf, rec.name);
-  } catch (_) {}
+    if (rec) await usePopRecording(rec.buf, rec.name);
+    else await useDefaultPops();
+  } catch (err) {
+    if (rec) {
+      try { await useDefaultPops(); } catch (_) {}
+    } else $('popMsg').textContent = 'Patlama kayıtları yüklenemedi, sentetik patlamalar kullanılıyor.';
+  }
 }
 
 loadFile('pops').then((rec) => {
   if (!rec || popsLoaded) return;
-  $('popMsg').textContent = `Kayıtlı patlama kaydı: ${rec.name}. Motor çalışınca yüklenir.`;
+  $('popMsg').textContent = `Kendi kaydın (${rec.name}) motor çalışınca yüklenir.`;
   $('popReset').hidden = false;
 });
 
@@ -317,12 +340,13 @@ $('popFile').onchange = async (e) => {
   e.target.value = '';
 };
 
-$('popReset').onclick = () => {
-  audio.send({ samples: [] });
+$('popReset').onclick = async () => {
   saveFile('pops', null);
-  popsLoaded = true;
-  $('popReset').hidden = true;
-  $('popMsg').textContent = 'Sentetik patlamalara dönüldü.';
+  try {
+    await useDefaultPops();
+  } catch (_) {
+    $('popMsg').textContent = 'Varsayılan kayıtlar yüklenemedi.';
+  }
 };
 
 function setMode(m) {

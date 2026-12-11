@@ -4,7 +4,7 @@ import { SpeedFusion, AxisLearner } from '../js/fusion.js';
 import { EngineDSP } from '../js/engine-dsp.js';
 import { analyzeArc } from '../js/camera.js';
 import { slicePops } from '../js/pops.js';
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 
 let fails = 0;
 const check = (name, ok, info) => {
@@ -203,6 +203,40 @@ const check = (name, ok, info) => {
   }
   const peak = Math.max(...L.subarray(sr / 2).map(Math.abs));
   check('kayıtlı patlamalar çalınıyor', d.popCount >= 8 && peak < 1 && L.every(Number.isFinite), `${d.popCount} patlama / 1,5 sn, tepe ${peak.toFixed(2)}`);
+}
+
+// 6) Varsayılan gerçek patlama kütüphanesi (sounds/pops.wav + pops.json)
+{
+  const ix = JSON.parse(readFileSync(new URL('../sounds/pops.json', import.meta.url)));
+  const wav = readFileSync(new URL('../sounds/pops.wav', import.meta.url));
+  const pcm = new Int16Array(wav.buffer.slice(wav.byteOffset + 44, wav.byteOffset + wav.length));
+  const cut = (l) => l.map(([a, n]) => Float32Array.from(pcm.subarray(a, a + n), (v) => v / 32767));
+  const cr = cut(ix.crack), bo = cut(ix.boom);
+  const inRange = [...ix.crack, ...ix.boom].every(([a, n]) => a >= 0 && a + n <= pcm.length);
+  const sharp = cr.every((b) => { // keskin başlangıç: tepe ilk 25 ms içinde
+    let ip = 0; b.forEach((v, i) => { if (Math.abs(v) > Math.abs(b[ip])) ip = i; });
+    return ip < ix.sr * 0.025;
+  });
+  check('patlama kütüphanesi', ix.sr === 48000 && cr.length >= 15 && bo.length >= 3 && inRange && sharp, `${cr.length} çat + ${bo.length} güm`);
+  const d = new EngineDSP(48000);
+  d.set({ on: true, volume: 1, rpm: 5000, load: 1, samples: cr, booms: bo, pops: 1 });
+  d.rpm = 5000; d.on = 1; d.load = 1;
+  const L = new Float32Array(48000 * 2), R = new Float32Array(48000 * 2);
+  let maxVoices = 0;
+  for (let i = 0; i < L.length; i += 128) {
+    if (i <= 24000 && i + 128 > 24000) d.set({ load: 0, rpm: 4200 });
+    d.process(L.subarray(i, i + 128), R.subarray(i, i + 128));
+    maxVoices = Math.max(maxVoices, d.voices.length);
+  }
+  const peak = Math.max(...L.subarray(24000).map(Math.abs));
+  check('gerçek patlamalar çalınıyor', d.popCount >= 8 && maxVoices >= 2 && peak < 1 && L.every(Number.isFinite), `${d.popCount} patlama / 1,5 sn, tepe ${peak.toFixed(2)}, eşzamanlı ses ${maxVoices}`);
+  writeFileSync(new URL('./out/overrun-real.wav', import.meta.url), (() => {
+    const n = L.length, b = Buffer.alloc(44 + n * 2);
+    b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
+    b.writeUInt32LE(48000, 24); b.writeUInt32LE(96000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40);
+    for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(Math.max(-1, Math.min(1, L[i])) * 32767), 44 + i * 2);
+    return b;
+  })());
 }
 
 console.log(fails ? `\n${fails} test başarısız` : '\nTüm testler geçti');

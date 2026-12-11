@@ -33,16 +33,20 @@ export function slicePops(data, sr, max = 24) {
   }
   if (gPeak < 1e-3) return [];
 
-  // arka plan: son 300 ms'nin ortalaması; başlangıç = ani sıçrama
+  // genel gürültü tabanı (en sessiz %10) + son 300 ms'nin ortalaması;
+  // başlangıç = ani sıçrama (kayıt doğrudan patlamayla başlasa da yakalanır)
+  const sorted = Float32Array.from(env).sort();
+  const floor = Math.max(sorted[Math.floor(H * 0.1)], 1e-4);
   const bgN = Math.round(300 / HOP_MS), riseN = Math.round(20 / HOP_MS);
   const refr = Math.round(60 / HOP_MS);
   const onsets = [], bgAt = [];
   let bgSum = 0, last = -1e9;
   for (let h = 0; h < H; h++) {
-    const bg = h > 0 ? bgSum / Math.min(h, bgN) : env[0];
-    let prev = 0;
+    const local = h > 0 ? bgSum / Math.min(h, bgN) : floor;
+    const bg = Math.max(floor, Math.min(local, 4 * floor));
+    let prev = floor;
     for (let k = Math.max(0, h - riseN); k < h; k++) prev = Math.max(prev, env[k]);
-    if (env[h] > 0.15 * gPeak && env[h] > 3 * bg && env[h] > 2.2 * prev && h - last > refr) {
+    if (env[h] > 0.15 * gPeak && env[h] > 3 * bg && env[h] > 2 * prev && h - last > refr) {
       onsets.push(h);
       bgAt.push(bg);
       last = h;

@@ -43,6 +43,21 @@ Açtıktan sonra "Ana ekrana ekle" ile tam ekran uygulama gibi kullanılır.
 Not: Bluetooth hoparlör 150-250 ms gecikme ekleyebilir; en keskin gaz tepkisi
 telefon hoparlörü veya kablolu (AUX/USB) bağlantıyla olur.
 
+## Patlama sesleri
+
+Gaz kesince ve kesicide çalan patlamalar **gerçek kayıtlardır** (Freesound, CC0 / kamu malı):
+
+| Kayıt | Kullanım |
+| --- | --- |
+| [Car Antilag](https://freesound.org/people/modusmogulus/sounds/797835/) (modusmogulus) | 16 keskin ralli anti-lag "çat"ı |
+| [S012 Engine Backfire](https://freesound.org/people/P%C3%B3l/sounds/385935/) (Pól) | 1 çat |
+| [S41-25 Car backfires](https://freesound.org/people/craigsmith/sounds/675723/) (craigsmith) | 6 çat |
+| [BACKFIRE](https://freesound.org/people/CeebFrack/sounds/105351/) (CeebFrack) | 5 derin "güm"; büyük patlamalarda çatın altına katmanlanır |
+
+`tools/build_pops.py` kayıtları indirir, her patlamayı ayırır, çoklu patlama içeren parçaları eler,
+arka plan uğultusunu doğal bir sönümle temizler ve `sounds/pops.wav` + `sounds/pops.json` üretir.
+"Kendi patlama kaydını yükle" ile bunların yerine kendi kaydın kullanılabilir.
+
 ## Dosyalar
 
 - `index.html`: arayüz
@@ -51,6 +66,8 @@ telefon hoparlörü veya kablolu (AUX/USB) bağlantıyla olur.
 - `js/fusion.js`: Kalman filtresi, eksen öğrenme, eğim
 - `js/engine-dsp.js` + `js/engine-worklet.js` + `js/audio.js`: V8 ses sentezi
 - `js/pops.js`: kayıttan patlama ayıklama, kalıcı saklama
+- `sounds/pops.wav`, `sounds/pops.json`: varsayılan gerçek patlama kütüphanesi
+- `tools/build_pops.py`: kütüphaneyi Freesound CC0 kayıtlarından üretir
 - `js/camera.js`: kamera, rakam okuma (Tesseract.js, CDN), güç barı analizi
 
 ## Test

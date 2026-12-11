@@ -116,6 +116,9 @@ export class EngineDSP {
     this.popK = 0; this.crackEnv = 0; this.popGap = 1e9; this.popCount = 0;
     this.popLevel = 0.85; // 0 = sessiz, 1 = tam ralli anti-lag
     this.popDur = 3.7;
+    this.samples = [];    // gerçek kayıttan ayıklanmış patlamalar
+    this.voices = [];     // çalan kayıt sesleri {buf, pos, rate, gain}
+    this.lastSmp = -1;
     this.burst = 0;       // seri patlamada kalan adet
     this.burstGap = 0;
     this.kCrack = Math.exp(-1 / (sr * 0.0018));
@@ -134,6 +137,10 @@ export class EngineDSP {
     if (p.limiter != null) this.limiterT = !!p.limiter;
     if (p.volume != null) this.volT = p.volume;
     if (p.on != null) this.onT = p.on ? 1 : 0;
+    if (p.samples) {
+      this.samples = p.samples.filter((b) => b && b.length > 8);
+      this.voices = [];
+    }
     if (p.pops != null) {
       this.popLevel = Math.max(0, Math.min(1, p.pops));
       this.popDur = 2 + 2 * this.popLevel;
@@ -163,7 +170,8 @@ export class EngineDSP {
         this.burst--;
         this.popShot(L);
       } else {
-        const rate = L * (6 + 18 * frac) * Math.min(1, (this.rpm - 1500) / 1500); // patlama/sn
+        // patlama/sn (gerçek kayıtların kendi kuyruğu olduğu için biraz daha seyrek)
+        const rate = L * (6 + 18 * frac) * Math.min(1, (this.rpm - 1500) / 1500) * (this.samples.length ? 0.6 : 1);
         const firingHz = (this.rpm / 60) * 4;
         if (gapS > 0.03 && Math.random() < rate / firingHz) {
           this.popShot(L);
@@ -189,6 +197,17 @@ export class EngineDSP {
   }
 
   triggerPop(a) {
+    if (this.samples.length) {
+      // gerçek kayıt: rastgele bir patlama, hafif perde/şiddet farkıyla
+      let k = Math.floor(Math.random() * this.samples.length);
+      if (k === this.lastSmp && this.samples.length > 1) k = (k + 1) % this.samples.length;
+      this.lastSmp = k;
+      if (this.voices.length >= 4) this.voices.shift();
+      this.voices.push({ buf: this.samples[k], pos: 0, rate: 0.93 + 0.14 * Math.random(), gain: Math.min(1.3, a) * 0.75 });
+      this.popGap = 0;
+      this.popCount++;
+      return;
+    }
     this.popEnv = 1;
     this.crackEnv = 1;
     this.popAmp = a;
@@ -288,6 +307,16 @@ export class EngineDSP {
       const sat = Math.tanh(mid * drive * 0.9) / Math.tanh(drive * 0.9);
 
       const side = (y0 - y1) * 0.12;
+      // kayıttan patlamalar susturucuyu baypas eder
+      let smp = 0;
+      for (let v = this.voices.length - 1; v >= 0; v--) {
+        const o = this.voices[v], i0 = o.pos | 0;
+        if (i0 + 1 >= o.buf.length) { this.voices.splice(v, 1); continue; }
+        const f = o.pos - i0;
+        smp += (o.buf[i0] * (1 - f) + o.buf[i0 + 1] * f) * o.gain;
+        o.pos += o.rate;
+      }
+      crack += smp;
       let l = this.muff.lp(sat + side) + crack;
       let r = this.muffR.lp(sat - side) + crack * 0.9;
       l = this.outHp.run(l);

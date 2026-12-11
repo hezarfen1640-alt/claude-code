@@ -33,7 +33,12 @@ Açtıktan sonra "Ana ekrana ekle" ile tam ekran uygulama gibi kullanılır.
 3. Sür. Üstteki çip "Sensör kalibre" olunca ileri yön öğrenilmiştir.
 4. İsteğe bağlı **Kamera**: telefonun arka kamerasını kadrana çevir, kutuları sürükle
    (sağ alt köşeden boyutlandır). Sağdaki GÜÇ / ŞARJ yayı ortadan yukarı (güç) ve aşağı (şarj) okunur; beyaz kesikli sıfır çizgisi sürüklenebilir, araç dururken "Sıfırı bul". Kutular hatırlanır.
-5. **Garaj** modu: araç dururken sesi denemek için. Pedalı basılı tut, yukarı kaydırdıkça gaz artar.
+5. İsteğe bağlı **Gerçek patlama kaydı yükle**: gerçek bir arabanın patlama / ralli anti-lag
+   kaydını (ses ya da video dosyası) seç. Uygulama içindeki her patlamayı otomatik bulup ayırır
+   (en yüksek 24 tanesi), gaz kesince sentetik patlamalar yerine bunları çalar. Kayıt telefonda
+   saklanır. Lisansı serbest kayıt için Freesound'da "backfire", "exhaust pops", "anti lag"
+   aratıp lisans filtresini **CC0** seçebilirsin. "Sentetiğe dön" ile eski haline döner.
+6. **Garaj** modu: araç dururken sesi denemek için. Pedalı basılı tut, yukarı kaydırdıkça gaz artar.
 
 Not: Bluetooth hoparlör 150-250 ms gecikme ekleyebilir; en keskin gaz tepkisi
 telefon hoparlörü veya kablolu (AUX/USB) bağlantıyla olur.
@@ -45,6 +50,7 @@ telefon hoparlörü veya kablolu (AUX/USB) bağlantıyla olur.
 - `js/vehicle.js`: Togg modeli, yük tahmini, sanal devir
 - `js/fusion.js`: Kalman filtresi, eksen öğrenme, eğim
 - `js/engine-dsp.js` + `js/engine-worklet.js` + `js/audio.js`: V8 ses sentezi
+- `js/pops.js`: kayıttan patlama ayıklama, kalıcı saklama
 - `js/camera.js`: kamera, rakam okuma (Tesseract.js, CDN), güç barı analizi
 
 ## Test

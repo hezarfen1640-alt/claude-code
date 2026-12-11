@@ -2,6 +2,7 @@ import { SPEC, ENGINE, estimateLoad, simulateAccel, VirtualEngine, maxTractiveFo
 import { SpeedFusion, AxisLearner, GradeEstimator, haversine } from './fusion.js';
 import { EngineAudio } from './audio.js';
 import { ClusterCamera } from './camera.js';
+import { mixdown, slicePops, saveFile, loadFile } from './pops.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
@@ -243,6 +244,7 @@ $('start').onclick = async () => {
       return;
     }
     await requestSensors();
+    if (!popsLoaded) restorePops();
     keepAwake();
     S.running = true;
     audio.send({ on: true, volume: S.vol, pops: S.pops });
@@ -268,6 +270,59 @@ $('pops').oninput = (e) => {
   S.pops = e.target.value / 100;
   audio.send({ pops: S.pops });
   try { localStorage.setItem('togg-v8-pops', String(S.pops)); } catch (_) {}
+};
+
+// ---------- gerçek patlama kaydı ----------
+let popsLoaded = false;
+
+async function usePopRecording(buf, name) {
+  await audio.start(); // çözümleme için ses bağlamı gerekir (motor kapalıysa sessiz kalır)
+  const decoded = await audio.ctx.decodeAudioData(buf.slice(0));
+  const ch = [];
+  for (let i = 0; i < decoded.numberOfChannels; i++) ch.push(decoded.getChannelData(i));
+  const slices = slicePops(mixdown(ch), decoded.sampleRate);
+  if (!slices.length) throw new Error('kayıtta belirgin patlama bulunamadı');
+  audio.send({ samples: slices });
+  popsLoaded = true;
+  $('popMsg').textContent = `${slices.length} gerçek patlama yüklendi (${name}). Gaz kesince bunlar çalınır.`;
+  $('popReset').hidden = false;
+  return slices.length;
+}
+
+async function restorePops() {
+  const rec = await loadFile('pops');
+  if (!rec) return;
+  try {
+    await usePopRecording(rec.buf, rec.name);
+  } catch (_) {}
+}
+
+loadFile('pops').then((rec) => {
+  if (!rec || popsLoaded) return;
+  $('popMsg').textContent = `Kayıtlı patlama kaydı: ${rec.name}. Motor çalışınca yüklenir.`;
+  $('popReset').hidden = false;
+});
+
+$('popFile').onchange = async (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  $('popMsg').textContent = 'Kayıt işleniyor…';
+  try {
+    const buf = await f.arrayBuffer();
+    await usePopRecording(buf, f.name);
+    saveFile('pops', { name: f.name, buf });
+  } catch (err) {
+    $('popMsg').textContent = 'Kayıt kullanılamadı: ' + err.message;
+  }
+  e.target.value = '';
+};
+
+$('popReset').onclick = () => {
+  audio.send({ samples: [] });
+  saveFile('pops', null);
+  popsLoaded = true;
+  $('popReset').hidden = true;
+  $('popMsg').textContent = 'Sentetik patlamalara dönüldü.';
 };
 
 function setMode(m) {

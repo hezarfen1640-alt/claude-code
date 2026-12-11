@@ -3,6 +3,7 @@ import { SPEC, simulateAccel, estimateLoad, VirtualEngine } from '../js/vehicle.
 import { SpeedFusion, AxisLearner } from '../js/fusion.js';
 import { EngineDSP } from '../js/engine-dsp.js';
 import { analyzeArc } from '../js/camera.js';
+import { slicePops } from '../js/pops.js';
 import { writeFileSync, mkdirSync } from 'node:fs';
 
 let fails = 0;
@@ -169,6 +170,39 @@ const check = (name, ok, info) => {
   const far = new Float32Array(N);
   for (let i = 5; i <= 12; i++) far[i] = 0.8; // sıfırdan uzak turuncu leke (yazı/ikon)
   check('uzak leke yok sayılır', analyzeArc(far, null, 0.5) === 0, '0');
+}
+
+// 5) Gerçek kayıttan patlama ayıklama (sentetik "kayıt": gürültü + 6 patlama)
+{
+  const sr = 48000, n = sr * 3;
+  const x = new Float32Array(n);
+  let seed = 3;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+  for (let i = 0; i < n; i++) x[i] = 0.02 * rnd();
+  const times = [0.3, 0.62, 0.71, 1.2, 1.9, 2.5], amps = [1, 0.6, 0.8, 0.9, 0.5, 0.7];
+  times.forEach((t, k) => {
+    const s0 = Math.round(t * sr);
+    for (let i = 0; i < sr * 0.12 && s0 + i < n; i++) {
+      const e = Math.exp(-i / (sr * 0.025));
+      x[s0 + i] += amps[k] * e * (0.6 * rnd() + 0.4 * Math.sin((2 * Math.PI * 90 * i) / sr));
+    }
+  });
+  const sl = slicePops(x, sr);
+  const okLen = sl.every((b) => b.length > sr * 0.02 && b.length < sr * 0.31);
+  const pk = Math.max(...sl.map((b) => Math.max(...b.map(Math.abs))));
+  check('kayıttan patlama ayıklama', sl.length === 6 && okLen && pk <= 0.91, `${sl.length} patlama, uzunluklar ${sl.map((b) => Math.round((b.length / sr) * 1000)).join('/')} ms`);
+
+  // DSP kayıtları çalabiliyor mu
+  const d = new EngineDSP(sr);
+  d.set({ on: true, volume: 1, rpm: 4200, load: 1, samples: sl });
+  d.rpm = 4200; d.on = 1; d.load = 1;
+  const L = new Float32Array(sr * 2), R = new Float32Array(sr * 2);
+  for (let i = 0; i < L.length; i += 128) {
+    if (i <= sr / 2 && i + 128 > sr / 2) d.set({ load: 0 });
+    d.process(L.subarray(i, i + 128), R.subarray(i, i + 128));
+  }
+  const peak = Math.max(...L.subarray(sr / 2).map(Math.abs));
+  check('kayıtlı patlamalar çalınıyor', d.popCount >= 8 && peak < 1 && L.every(Number.isFinite), `${d.popCount} patlama / 1,5 sn, tepe ${peak.toFixed(2)}`);
 }
 
 console.log(fails ? `\n${fails} test başarısız` : '\nTüm testler geçti');

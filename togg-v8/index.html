@@ -124,6 +124,7 @@ dl.spec dt{color:var(--mute)}dl.spec dd{margin:0;color:var(--ink);font-variant-n
 
   <div class="row">
     <label class="vol">Ses <input id="vol" type="range" min="0" max="100" value="80" aria-label="Ses seviyesi"></label>
+    <label class="vol">Patlama <input id="pops" type="range" min="0" max="100" value="85" aria-label="Gaz kesince patlama şiddeti"></label>
   </div>
 
   <p class="note" id="msg">Telefonu tutucuya sabitle, “Motoru çalıştır”a bas. İlk birkaç hızlanmada telefonun yönü otomatik öğrenilir.</p>
@@ -133,7 +134,7 @@ dl.spec dt{color:var(--mute)}dl.spec dd{margin:0;color:var(--ink);font-variant-n
     <ul>
       <li>Hız: ivmeölçer 60 Hz ile hızı anlık hesaplar, GPS (ve açıksa kamera) bunu Kalman filtresiyle düzeltir.</li>
       <li>Gaz: aracın ivmesi, kütle, hava ve yuvarlanma direnciyle motor yüküne çevrilir; kamerada güç barı okunursa doğrudan o kullanılır.</li>
-      <li>Ses: vitessiz tek uzun vites, 850 rpm rölanti, 8000 rpm kesici. 185 km/s'de kesiciye dayanır. Gaz kesince patlamalar gelir.</li>
+      <li>Ses: vitessiz tek uzun vites, 850 rpm rölanti, 8000 rpm kesici. 185 km/s'de kesiciye dayanır. Gaz kesince ralli tipi patlama serileri gelir; şiddeti “Patlama” ayarıyla değişir (0 = kapalı).</li>
       <li>Kamera: kadranın orta bölümünü ekrana sığdır. Mavi kutuyu ortadaki hız rakamlarına, turuncu kutuyu sağdaki kavisli GÜÇ / ŞARJ barına oturt (köşeden boyutlandır). Beyaz kesikli çizgi barın sıfır noktası, sürükleyerek ayarlanır: üstü güç, altı şarj.</li>
       <li>Bluetooth ile araç hoparlörüne verirsen 150-250 ms gecikme olabilir; telefon hoparlörü ya da kablo en hızlısıdır.</li>
     </ul>

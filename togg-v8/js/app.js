@@ -36,6 +36,7 @@ const S = {
   limiter: false,
   wake: null,
   vol: 0.8,
+  pops: 0.85,
   geoId: null,
   stillSince: 0,
 };
@@ -44,7 +45,12 @@ try {
   const v = parseFloat(localStorage.getItem('togg-v8-vol'));
   if (v >= 0 && v <= 1) S.vol = v;
 } catch (_) {}
+try {
+  const v = parseFloat(localStorage.getItem('togg-v8-pops'));
+  if (v >= 0 && v <= 1) S.pops = v;
+} catch (_) {}
 $('vol').value = Math.round(S.vol * 100);
+$('pops').value = Math.round(S.pops * 100);
 
 // ---------- araç bilgisi ----------
 $('spec').innerHTML = [
@@ -239,7 +245,7 @@ $('start').onclick = async () => {
     await requestSensors();
     keepAwake();
     S.running = true;
-    audio.send({ on: true, volume: S.vol });
+    audio.send({ on: true, volume: S.vol, pops: S.pops });
     $('start').textContent = 'Motoru durdur';
     $('start').classList.add('on');
     msg(S.mode === 'garage' ? 'Garaj modu: pedala basılı tut.' : 'Motor çalışıyor. Sürüşe başla; yön öğrenme ilk hızlanmalarda tamamlanır.');
@@ -256,6 +262,12 @@ $('vol').oninput = (e) => {
   S.vol = e.target.value / 100;
   audio.send({ volume: S.vol });
   try { localStorage.setItem('togg-v8-vol', String(S.vol)); } catch (_) {}
+};
+
+$('pops').oninput = (e) => {
+  S.pops = e.target.value / 100;
+  audio.send({ pops: S.pops });
+  try { localStorage.setItem('togg-v8-pops', String(S.pops)); } catch (_) {}
 };
 
 function setMode(m) {

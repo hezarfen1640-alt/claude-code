@@ -137,7 +137,7 @@ const check = (name, ok, info) => {
       return Math.hypot(re, im) / (L.length - sr / 2);
     };
     const gF = goertzel(ff), gOff = goertzel(ff * 1.37);
-    if (name === 'overrun') check('patlama sıklığı', d.popCount >= 6 && d.popCount <= 22, `${d.popCount} patlama / 1,5 sn`);
+    if (name === 'overrun') check('patlama sıklığı', d.popCount >= 15 && d.popCount <= 60, `${d.popCount} patlama / 1,5 sn`);
     check(`ses ${name}`, !nan && peak < 1 && rms > 0.02, `rms ${rms.toFixed(3)} peak ${peak.toFixed(3)} ateşleme/komşu ${(gF / gOff).toFixed(1)}x`);
     // wav (16 bit stereo) dinlemek için
     const buf = Buffer.alloc(44 + L.length * 4);

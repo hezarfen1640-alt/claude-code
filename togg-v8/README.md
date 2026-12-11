@@ -13,7 +13,7 @@ patlar, **185 km/s'de 8000 rpm kesiciye** dayanır. Vites geçişi yoktur.
 | Kamera (isteğe bağlı) | Telefon kadrana tutulur. Mavi kutu **hız rakamlarını** OCR ile okur (Kalman'a en güvenilir ölçüm olarak girer, gösterge/GPS oranı öğrenilir). Turuncu kutu **güç barının** doluluğunu okur ve doğrudan gaz olarak kullanılır. |
 | Araç modeli | 160 kW, 350 Nm, ~2200 kg, Cd 0,28, 235/50 R19, redüksiyon 10,5 (0-100 = 7,7 sn, resmi 7,6-7,8 sn). Göstergedeki kW motor mili gücüdür (tam gazda 160 kW). İvme + direnç kuvvetleri, motor yüküne (gaz pedalına) çevrilir. |
 | Sanal motor | Tek uzun vites: 850 rpm rölanti → 7800 rpm @ 185 km/s, gaz verince devir fırlar (launch flare), 185'te kesici. |
-| Ses | AudioWorklet'te örnek başına sentez: 1-8-7-2-6-5-4-3 ateşleme sırası, bank başına ayrı manifold/egzoz borusu rezonansı, X-pipe, rölantide kam düzensizliği, yükle açılan susturucu, gaz kesince patlamalar. Ses dosyası yok, tamamen hesaplanıyor. |
+| Ses | AudioWorklet'te örnek başına sentez: 1-8-7-2-6-5-4-3 ateşleme sırası, bank başına ayrı manifold/egzoz borusu rezonansı, X-pipe, rölantide kam düzensizliği, yükle açılan susturucu, gaz kesince ralli tipi (anti-lag) patlama serileri, şiddeti "Patlama" ayarıyla. Ses dosyası yok, tamamen hesaplanıyor. |
 
 ## Telefonda açmak
 

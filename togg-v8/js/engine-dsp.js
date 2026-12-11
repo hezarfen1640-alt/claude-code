@@ -107,14 +107,18 @@ export class EngineDSP {
     this.popLp.set(sr, 1700, 0.7);
     this.popBody = new Biquad().peak(sr, 170, 1.0, 6);
     this.popHp = new Biquad().highpass(sr, 55, 0.7);
-    this.crackBp = new Biquad().bandpass(sr, 2600, 0.9);
+    this.crackBp = new Biquad().bandpass(sr, 3400, 0.6);
+    this.crackHp = new Biquad().highpass(sr, 900, 0.7);
     this.outHp = new Biquad().highpass(sr, 28, 0.7);
     this.outHpR = new Biquad().highpass(sr, 28, 0.7);
 
     this.popTimer = 0; this.popEnv = 0; this.popAmp = 0; this.loadPeak = 0;
     this.popK = 0; this.crackEnv = 0; this.popGap = 1e9; this.popCount = 0;
-    this.popDur = 2.6;
-    this.kCrack = Math.exp(-1 / (sr * 0.0025));
+    this.popLevel = 0.85; // 0 = sessiz, 1 = tam ralli anti-lag
+    this.popDur = 3.7;
+    this.burst = 0;       // seri patlamada kalan adet
+    this.burstGap = 0;
+    this.kCrack = Math.exp(-1 / (sr * 0.0018));
     this.ctr = 0;
     this.kSmooth = 1 - Math.exp(-1 / (sr * 0.018));
     this.kLoad = 1 - Math.exp(-1 / (sr * 0.025));
@@ -130,6 +134,10 @@ export class EngineDSP {
     if (p.limiter != null) this.limiterT = !!p.limiter;
     if (p.volume != null) this.volT = p.volume;
     if (p.on != null) this.onT = p.on ? 1 : 0;
+    if (p.pops != null) {
+      this.popLevel = Math.max(0, Math.min(1, p.pops));
+      this.popDur = 2 + 2 * this.popLevel;
+    }
   }
 
   fire() {
@@ -142,19 +150,26 @@ export class EngineDSP {
     amp *= 1 + 0.04 * (Math.random() * 2 - 1);
 
     const gapS = this.popGap / this.sr;
+    const L = this.popLevel;
     if (this.cut) {
-      // kesicide ateşleme kesik; arada bir hafif patlama
+      // kesicide ateşleme kesik; ralli gibi kesici patlamaları
       amp *= 0.06;
-      if (gapS > 0.06 && Math.random() < 0.08) this.triggerPop(0.3 + 0.3 * Math.random());
-    } else if (this.load < 0.08 && this.popTimer > 0 && this.rpm > 2200) {
-      // gaz kesik: düzensiz, boğuk "burble" + seyrek patlamalar
+      if (L > 0 && gapS > 0.045 && Math.random() < 0.22 * L) this.popShot(L);
+    } else if (L > 0 && this.load < 0.08 && this.popTimer > 0 && this.rpm > 1600) {
+      // gaz kesik: düzensiz burble + anti-lag patlama serileri
       const frac = this.popTimer / this.popDur;
       amp *= 0.22 + 0.45 * Math.random();
-      const rate = (3 + 11 * frac) * Math.min(1, (this.rpm - 2000) / 1500); // patlama/sn
-      const firingHz = (this.rpm / 60) * 4;
-      if (gapS > 0.035 && Math.random() < rate / firingHz) {
-        const big = Math.random() < 0.12;
-        this.triggerPop(big ? 0.9 + 0.25 * Math.random() : 0.3 + 0.35 * Math.random());
+      if (this.burst > 0 && gapS > this.burstGap) {
+        this.burst--;
+        this.popShot(L);
+      } else {
+        const rate = L * (6 + 18 * frac) * Math.min(1, (this.rpm - 1500) / 1500); // patlama/sn
+        const firingHz = (this.rpm / 60) * 4;
+        if (gapS > 0.03 && Math.random() < rate / firingHz) {
+          this.popShot(L);
+          // seri: 2-4 patlama art arda (ra-ta-ta)
+          if (Math.random() < 0.45 * L) this.burst = 1 + Math.floor(Math.random() * 3);
+        }
       }
     }
 
@@ -165,11 +180,19 @@ export class EngineDSP {
     pa[slot] = amp;
   }
 
+  /** Tek patlama: büyük "BAM" ya da orta "pat" */
+  popShot(L) {
+    const big = Math.random() < 0.15 + 0.35 * L;
+    const a = big ? 1.2 + 0.4 * Math.random() : 0.5 + 0.4 * Math.random();
+    this.burstGap = 0.03 + 0.035 * Math.random();
+    this.triggerPop(a * (0.4 + 0.6 * L));
+  }
+
   triggerPop(a) {
     this.popEnv = 1;
     this.crackEnv = 1;
     this.popAmp = a;
-    this.popK = Math.exp(-1 / (this.sr * (0.008 + 0.01 * Math.random())));
+    this.popK = Math.exp(-1 / (this.sr * (0.006 + 0.008 * Math.random())));
     this.popGap = 0;
     this.popCount++;
   }
@@ -208,7 +231,7 @@ export class EngineDSP {
 
       // gaz kesildiğinde patlama penceresi
       this.loadPeak = Math.max(this.loadPeak * this.kPeak, this.load);
-      if (this.load < 0.08 && this.loadPeak > 0.3 && this.rpm > 2500) {
+      if (this.load < 0.08 && this.loadPeak > 0.2 && this.rpm > 2000) {
         this.popTimer = this.popDur;
         this.loadPeak = 0;
       }
@@ -251,10 +274,12 @@ export class EngineDSP {
       const pn = Math.random() * 2 - 1;
       const exc = this.popEnv > 1e-4 ? this.popEnv * (0.7 + 0.3 * pn) * this.popAmp : 0;
       this.popEnv *= this.popK;
-      mid += this.popHp.run(this.popBody.run(this.popLp.lp(this.popPipe.run(exc)))) * 1.1;
-      let crack = 0;
+      const thump = this.popHp.run(this.popBody.run(this.popLp.lp(this.popPipe.run(exc))));
+      mid += thump * 1.2;
+      // susturucuyu baypas eden doğrudan darbe + keskin çatırtı
+      let crack = thump * 0.55;
       if (this.crackEnv > 1e-4) {
-        crack = this.crackBp.run(pn) * this.crackEnv * this.popAmp * 0.3;
+        crack += this.crackHp.run(this.crackBp.run(pn)) * this.crackEnv * this.popAmp * 0.9;
         this.crackEnv *= this.kCrack;
       }
 

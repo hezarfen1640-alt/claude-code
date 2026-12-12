@@ -265,9 +265,9 @@ export function hueClass(r, g, b) {
 
 /**
  * Togg güç halkası (sağ kadran): GÜÇ turuncu, tepeden saat yönünde; ŞARJ tepeden ters
- * yönde dolar. rgba: w×w kırpım, (cx, cy, r): halkanın dış çemberi (kırpım pikseli),
+ * yönde dolar (her biri en çok çeyrek tur); alt yarı batarya (9 yönünden aşağı doğru). rgba: w×w kırpım, (cx, cy, r): halkanın dış çemberi (kırpım pikseli),
  * ang: telefon eğimi (rad, rakamlardan). Bant yarıçapı görüntüden bulunur (dokunuş ya da
- * çember uydurma biraz şaşsa da olur). Dönüş {power, regen (derece), q} ya da null.
+ * çember uydurma biraz şaşsa da olur). Dönüş {power, regen (derece), battery (0..1), q} ya da null.
  */
 export function powerArc(rgba, w, cx, cy, r, ang = 0) {
   const STEP = 2, N = 360 / STEP;
@@ -318,16 +318,41 @@ export function powerArc(rgba, w, cx, cy, r, ang = 0) {
   let top = 0;
   for (let i = -10; i <= 10; i++) if (cls[(i + N) % N]) top++;
   if (top < 12) return null;
-  // 3) tepeden kesintisiz dolu kısım (bölme çizgileri ve parlama için ≤ 6° boşluk)
-  const run = (want, dir) => {
-    let end = -1, miss = 0;
-    for (let i = 0; i < N * 0.9; i++) {
-      const k = (((dir * i) % N) + N) % N;
-      if (cls[k] === want) { end = i; miss = 0; } else if (++miss > 3) break;
+  // 3) kesintisiz dolu kısım (bölme çizgileri ve parlama için ≤ 6° boşluk). Togg'da GÜÇ ve
+  // ŞARJ tepeden birer çeyrek tur, batarya 9 yönünden aşağı doğru yarım tur. Rakamdan
+  // ölçülen eğim birkaç derece şaşabilir: başlangıcın ±12° çevresindeki dolgu da sayılır.
+  const at2 = (k) => cls[((k % N) + N) % N];
+  const grow = (want, k, dir, maxN) => {   // k'dan dir yönünde kesintisiz uç; [uç, bitiş belirsiz mi]
+    let end = k, miss = 0, i = k;
+    while (Math.abs(i - k) < maxN) {
+      i += dir;
+      if (at2(i) === want) { end = i; miss = 0; } else if (++miss > 3) break;
     }
-    return end < 0 ? 0 : (end + 0.5) * STEP;
+    // dolgu gri bantta bitmeli; ardından görünmeyen (koyu/kadraj dışı) kısım geliyorsa belirsiz
+    let dark = 0, grey = 0;
+    for (let j = 1; j <= 4; j++) { const c = at2(end + dir * j); if (c === 0) dark++; else if (c === 3) grey++; }
+    return [end, dark >= 3 && grey === 0];
   };
-  return { power: run(1, 1), regen: run(2, -1), q: band / N, cls };
+  const W6 = Math.round(12 / STEP), MAXN = Math.round(100 / STEP);
+  let unsure = false;
+  const fromTop = (want) => {
+    let k0 = null;
+    for (let d = 0; d <= W6 && k0 == null; d++) { if (at2(d) === want) k0 = d; else if (at2(-d) === want) k0 = -d; }
+    if (k0 == null) return 0;
+    let [hi, u1] = grow(want, k0, 1, MAXN), [lo, u2] = grow(want, k0, -1, MAXN);
+    if ((want === 1 && u1) || (want === 2 && u2)) unsure = true;
+    // dolgu her zaman tepeden başlar (aradaki bölme çizgisi boşluk sayılmaz)
+    if (want === 1) lo = Math.min(lo, 0); else hi = Math.max(hi, 0);
+    return Math.min(100, (hi - lo + 1) * STEP);
+  };
+  const power = fromTop(1), regen = power > 0 ? 0 : fromTop(2);
+  // batarya: 270°'nin hemen yanından aşağı doğru (yukarısı ŞARJ olabilir)
+  const k270 = 270 / STEP;
+  let kb = null;
+  for (let d = -W6; d <= W6 / 2; d++) if (at2(k270 + d) === 2) kb = k270 + d;
+  const battery = kb == null ? 0 : Math.min(180, (Math.min(kb, k270) - grow(2, kb, -1, 180 / STEP)[0] + 1) * STEP) / 180;
+  if (unsure) return null;
+  return { power, regen, battery, q: band / N, cls };
 }
 
 // ---------------------------------------------------------------- işaret noktası (hız rakamı) arama
@@ -594,7 +619,8 @@ export function pickSpeed(reads, g) {
   if (g) {
     for (const a of reads) {
       const d = dialFromAnchor(a, g);
-      if (reads.some((b) => b !== a && b.h > 0.6 * a.h && b.h < 1.7 * a.h && Math.hypot(b.cx - d.cx, b.cy - d.cy) < 0.5 * d.r)) return { ...a, confirmed: true };
+      const bat = reads.find((b) => b !== a && b.h > 0.6 * a.h && b.h < 1.7 * a.h && Math.hypot(b.cx - d.cx, b.cy - d.cy) < 0.5 * d.r);
+      if (bat) return { ...a, confirmed: true, battery: bat.res.value <= 100 ? bat.res.value : null };
     }
   }
   const h0 = Math.max(...reads.map((a) => a.h));
@@ -843,7 +869,7 @@ export class ScreenCam {
     this.last.dial = { cx: d.cx + ((fc.cx - gw / 2) * side) / gw, cy: d.cy + ((fc.cy - gw / 2) * side) / gw, r: (fc.r * side) / gw, fit: !!f };
     const p = powerArc(rgba, gw, fc.cx, fc.cy, fc.r, a.ang);
     if (!p || p.q < 0.5) return null;
-    return { power: p.power, regen: p.regen, q: p.q * (f ? 1 : 0.7) };
+    return { power: p.power, regen: p.regen, battery: p.battery, q: p.q * (f ? 1 : 0.7) };
   }
 
   /** Bu sayının çevresi alttan kapalı bir halka mı (batarya yüzdesi = güç kadranının ortası) */
@@ -883,8 +909,10 @@ export class ScreenCam {
       this.lock = { cx: a.cx, cy: a.cy, h: a.h, ang: a.ang, t };
       this.last.anchor = { ...a, t };
       this.acceptSpeed(a.res, tMeas);
+      // batarya: sayı okunduysa o (kesin), yoksa halkanın alt yarısındaki dolgu
+      if (p && a.battery != null) p.battery = a.battery / 100;
       this.last.power = p ? { ...p, t } : null;
-      if (p) this.onPower(p.power, p.regen, tMeas, p.q);
+      if (p) this.onPower(p.power, p.regen, tMeas, p.battery);
     } else this.pending = null;
     const sOk = this.last.speed && t - this.last.speed.t < 1;
     const pOk = this.last.power && t - this.last.power.t < 1;

@@ -18,11 +18,11 @@ const axis = new AxisLearner();
 const grade = new GradeEstimator();
 const bot = new CalibrationBot();
 // Togg ekranındaki GÜÇ/ŞARJ halkası: tam ölçeği bilinmiyor, sürüşte fizikten öğrenilir.
-// Ön kabul: GÜÇ yarım tur (180°) = 160 kW, ŞARJ çeyrek tur (90°) = 80 kW.
+// Togg'da GÜÇ ve ŞARJ tepeden birer çeyrek tur (90°); ön kabul: GÜÇ 90° = 160 kW, ŞARJ 90° = 80 kW.
 const PMAX = SPEC.powerW;
 const REGEN_MAX = 0.5;                 // ŞARJ kadranı tam ölçeği (Pmax kesri)
-const arcPow = new ArcScale(1 / 180, { key: 'togg-v8-arc-pow' });
-const arcReg = new ArcScale(REGEN_MAX / 90, { key: 'togg-v8-arc-reg' });
+const arcPow = new ArcScale(1 / 90, { lo: 0.6, hi: 1.1, key: 'togg-v8-arc-pow2' });
+const arcReg = new ArcScale(REGEN_MAX / 90, { lo: 0.5, hi: 2, key: 'togg-v8-arc-reg2' });
 let botEpoch = axis.epoch;
 
 const S = {
@@ -55,7 +55,7 @@ const S = {
   kmhShown: 0,
   powShown: 0,            // kadrandaki güç kesri (+ GÜÇ, − ŞARJ)
   // kamera (Togg ekranı)
-  cam: { spdT: -1e9, spd: null, powT: -1e9, pow: 0, reg: 0, load: 0, kN: 0, kCam: null, learned: 0 },
+  cam: { spdT: -1e9, spd: null, powT: -1e9, pow: 0, reg: 0, bat: null, load: 0, kN: 0, kCam: null, learned: 0 },
 };
 
 const stored = (key, lo, hi) => {
@@ -230,9 +230,11 @@ const cam = new ScreenCam({
       if (Math.abs(vm - fusion.v) < 6 || !g) fusion.update(vm, 0.2, tMeas);
     }
   },
-  onPower(powDeg, regDeg, tMeas) {
+  onPower(powDeg, regDeg, tMeas, battery) {
     const C = S.cam;
     C.powT = now(); C.pow = powDeg; C.reg = regDeg;
+    // batarya yüzdesi yavaş değişir: kısa okuma hatalarını süz
+    if (battery != null) C.bat = C.bat == null || Math.abs(battery - C.bat) > 0.15 ? battery : C.bat + (battery - C.bat) * 0.2;
     const v = fusion.v;
     // fizikten güç kesri (eğim dahil): halkanın ölçeğini öğretir. İvme ancak kalibre
     // ivmeölçerden ya da taze GPS'ten geliyorsa (yoksa sabit hız sanıp yanlış öğrenir)
@@ -352,8 +354,8 @@ function updateBotPanel() {
   $('cFont').textContent = `${cam.learnedCount}/10 rakam öğrenildi`;
   $('cK').textContent = C.kN >= 15 ? `kameradan +${fmt((S.k - 1) * 100, 1)} %` : 'sabit hızda öğrenilir';
   $('cPow').textContent = !cam.running || tn0 - C.powT > 1.5 ? '-'
-    : `GÜÇ ${Math.round(C.pow)}° · ŞARJ ${Math.round(C.reg)}°`;
-  $('cArc').textContent = `${arcPow.learned || arcReg.learned ? '' : 'varsayılan: '}GÜÇ ${Math.round(arcPow.fullDeg)}° · ŞARJ ${Math.round(arcReg.fullDeg * REGEN_MAX)}°`;
+    : `GÜÇ ${Math.round(C.pow)}° · ŞARJ ${Math.round(C.reg)}°${C.bat != null ? ` · batarya %${Math.round(C.bat * 100)}` : ''}`;
+  $('cArc').textContent = `${arcPow.learned || arcReg.learned ? '' : 'varsayılan: '}90° = GÜÇ ${Math.round(90 * arcPow.k * PMAX / 1000)} kW · ŞARJ ${Math.round(90 * arcReg.k * PMAX / 1000)} kW`;
   $('cMs').textContent = cam.running ? `${fmt(cam.procMs, 1)} ms / kare` : '-';
   const p = bot.progress;
   $('bPct').textContent = `%${Math.round(p * 100)}`;
@@ -526,10 +528,10 @@ function tick() {
   if (S.running) audio.send({ rpm: r.rpm, load: r.load, limiter: r.limiter });
 
   S.kmhShown += (kmh - S.kmhShown) * (1 - Math.exp(-dt / 0.12));
-  // kadrandaki güç: motor gücü / 160 kW (ŞARJ: rejen gücü / 80 kW)
+  // kadrandaki güç: motor gücü / 160 kW (− rejen)
   const vk = Math.max(S.mode === 'garage' ? S.gv : fusion.v, 1);
   const pf = (S.load * maxTractiveForce(vk) * vk) / SPEC.driveEff / PMAX;
-  S.powShown += (clamp(pf, -REGEN_MAX, 1) - S.powShown) * (1 - Math.exp(-dt / 0.08));
+  S.powShown += (clamp(pf, -90 * arcReg.k, 1) - S.powShown) * (1 - Math.exp(-dt / 0.08));
 
   // durum çipleri
   if (S.mode === 'drive' && S.running) {
@@ -549,17 +551,16 @@ function tick() {
 let lastKey = '', lastPedal = '';
 function draw(t) {
   const flash = S.limiter && Math.floor(t * 8) % 2 === 0;
-  const power = clamp(S.powShown, 0, 1), regen = clamp(-S.powShown / REGEN_MAX, 0, 1);
+  // Togg'unkiyle aynı ölçek: çeyrek tur = halkanın (öğrenilen) tam gücü
+  const power = clamp(S.powShown / (90 * arcPow.k), 0, 1), regen = clamp(-S.powShown / (90 * arcReg.k), 0, 1);
   // değişen bir şey yoksa kadranları yeniden çizme (pil)
+  const battery = S.cam.bat;   // Togg ekranından (kamera); yoksa batarya yarısı boş kalır
   const key = [Math.round(S.rpm / 10), Math.round(S.kmhShown * 4), flash, S.running, S.limiter,
-    power.toFixed(3), regen.toFixed(3), Math.round(arcPow.fullDeg), spdDial.size, powDial.size, $('spdDial').clientWidth].join('|');
-  // kadranımız Togg'unkiyle aynı ölçekte dolsun (öğrenilen tam ölçek)
-  powDial.powerSpan = clamp(arcPow.fullDeg, 90, 270);
-  powDial.regenSpan = clamp(arcReg.fullDeg * REGEN_MAX, 45, 135);
+    power.toFixed(3), regen.toFixed(3), battery == null ? '-' : battery.toFixed(2), spdDial.size, powDial.size, $('spdDial').clientWidth].join('|');
   if (key !== lastKey) {
     lastKey = key;
     spdDial.draw({ kmh: S.kmhShown, on: S.running });
-    powDial.draw({ power, regen, rpm: S.rpm, limiter: S.limiter, flash, on: S.running });
+    powDial.draw({ power, regen, battery, rpm: S.rpm, limiter: S.limiter, flash, on: S.running });
   }
   const ped = S.thr.toFixed(2);
   if (ped !== lastPedal) { lastPedal = ped; $('pedalFill').style.width = S.thr * 100 + '%'; }

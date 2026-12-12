@@ -257,9 +257,9 @@ const check = (name, ok, info) => {
   check('kamera: boş ekranda okuma yok', readNumber(blank, 160, 70, T) === null, '');
 
   // Togg'un sağ kadranı (fotoğraftan ölçülen oranlar): bant 0,87-0,96 R, ince açık kenar çizgileri,
-  // 45°'de bölme çizgileri, GÜÇ turuncu (tepeden saat yönü), ŞARJ mavi (ters yön),
-  // batarya mavi dolgu 222-268°, ortada batarya yüzdesi. ang: ekran eğimi (rad).
-  const ringPx = (dx, dy, R, ang, pow, reg) => {
+  // 45°'de bölme çizgileri, GÜÇ turuncu (tepeden saat yönü), ŞARJ mavi (ters yön), her biri en çok
+  // çeyrek tur; batarya açık mavi, 270°'den aşağı doğru (dolu = yarım tur), ortada batarya yüzdesi.
+  const ringPx = (dx, dy, R, ang, pow, reg, bat = 0.26) => {
     const rr = Math.hypot(dx, dy);
     let th = (Math.atan2(dx, -dy) - ang) * 180 / Math.PI;
     th = ((th % 360) + 360) % 360;
@@ -268,7 +268,7 @@ const check = (name, ok, info) => {
       if (Math.min(th % 45, 45 - (th % 45)) * Math.PI / 180 * rr < 0.8) return [12, 10, 10];   // bölme
       if (th < pow) return [252, 188, 18];
       if (360 - th < reg) return [40, 170, 230];
-      if (th > 222 && th < 268) return [130, 215, 235];
+      if (th < 270 && th > 270 - 180 * bat) return [130, 215, 235];
       return [112, 105, 98];
     }
     if (rr < 0.35 * R && Math.abs(dy) < 0.12 * R && Math.abs(dx) < 0.3 * R && (Math.round(dx) % 4 < 2)) return [240, 240, 240]; // "26 %"
@@ -279,25 +279,28 @@ const check = (name, ok, info) => {
     let err = 0, m = 0, worst = 0;
     const bad = [];
     for (let k = 0; k < 40; k++) {
-      const pow = k % 4 === 3 ? 0 : (k * 37) % 200;
-      const reg = k % 4 === 3 ? 4 + (k * 13) % 80 : 0;
+      const pow = k % 4 === 3 ? 0 : (k * 37) % 91;
+      const reg = k % 4 === 3 ? 4 + (k * 13) % 86 : 0;
+      const bat = 0.05 + ((k * 0.17) % 0.95);
       const ang = ((k % 7) - 3) * 0.03;
       // dokunuş / çember uydurma biraz şaşmış olsun: yarıçap ±8 %, merkez ±3 px
       const R = R0 * (1 + ((k % 5) - 2) * 0.04), ox = (k % 3) - 1, oy = ((k + 1) % 3) - 1;
       let sd = k + 3;
       const rnd = () => ((sd = (sd * 16807) % 2147483647) / 2147483647);
       for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
-        const c = ringPx(x + 0.5 - W / 2 - 3 * ox, y + 0.5 - W / 2 - 3 * oy, R, ang, pow, reg);
+        const c = ringPx(x + 0.5 - W / 2 - 3 * ox, y + 0.5 - W / 2 - 3 * oy, R, ang, pow, reg, bat);
         const j = (y * W + x) * 4;
         for (let q = 0; q < 3; q++) rgba[j + q] = Math.max(0, Math.min(255, c[q] + (rnd() - 0.5) * 30));
         rgba[j + 3] = 255;
       }
-      const f = powerArc(rgba, W, W / 2, W / 2, R0, ang);
-      const e = f ? Math.max(Math.abs(f.power - pow), Math.abs(f.regen - reg)) : 999;
-      if (e > 5) bad.push(`${pow}/${reg}->${f ? Math.round(f.power) + '/' + Math.round(f.regen) : '-'}`);
+      // uygulamadaki gibi: önce halkaya çember uydurma, sonra yay okuma
+      const fc = refineCircle(toGray(rgba, W * W), W, W / 2, W / 2, R0) || { cx: W / 2, cy: W / 2, r: R0 };
+      const f = powerArc(rgba, W, fc.cx, fc.cy, fc.r, ang);
+      const e = f ? Math.max(Math.abs(f.power - pow), Math.abs(f.regen - reg), Math.abs(f.battery - bat) * 100) : 999;   // batarya: % puan
+      if (e > 5) bad.push(`${pow}/${reg}/${Math.round(bat * 100)}->${f ? Math.round(f.power) + '/' + Math.round(f.regen) + '/' + Math.round(f.battery * 100) : '-'}`);
       err += Math.min(e, 50); m++; worst = Math.max(worst, e);
     }
-    check('kamera: GÜÇ/ŞARJ halkası okuma', bad.length <= 1 && err / m < 2.5, `ortalama hata ${(err / m).toFixed(1)}°, en kötü ${worst.toFixed(1)}° ${bad.slice(0, 3).join(' ')}`);
+    check('kamera: GÜÇ/ŞARJ/batarya halkası okuma', bad.length <= 1 && err / m < 2.5, `ortalama hata ${(err / m).toFixed(1)} (açı ° / batarya % puan), en kötü ${worst.toFixed(1)} ${bad.slice(0, 3).join(' ')}`);
   }
 
   // Telefon serbest: aynı ekran (solda hız yayı + rakam, sağda güç halkası + batarya yüzdesi)
@@ -372,7 +375,7 @@ const check = (name, ok, info) => {
       const ox = 2.5 * h + ((k * 53) % Math.max(1, FW - 14 * h));
       const oy = 3 * h + ((k * 37) % Math.max(1, FH - 6 * h));
       const ang = ((k % 5) - 2) * 0.04;                             // ±5° eğim
-      const pw = (k * 41) % 170;
+      const pw = (k * 41) % 91;
       const f = frame(val, bat, h, ox, oy, ang, pw, k + 9);
       let a = ref && pickSpeed(readAll(f.g), ref);
       // doğrulanmamış okuma (batarya yüzdesi olabilir): güç halkası tahmin edilen yerde olmalı

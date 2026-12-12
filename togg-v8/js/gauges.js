@@ -1,12 +1,13 @@
 // Togg'un ön yolcu ekranındaki kadran uygulamasının görünümünde iki yuvarlak kadran:
 //  - HizKadrani: ±130° açık, bölmeli hız yayı (dolu kısım açık gri), ortada büyük hız, "km/s"
-//  - GucKadrani: 8 bölmeli tam halka; GÜÇ turuncu tepeden saat yönünde, ŞARJ mavi
-//    tepeden ters yönde dolar. Ortada (Togg'daki batarya yüzdesi yerine) V8 devri.
+//  - GucKadrani: 8 bölmeli tam halka. Üst yarı: GÜÇ turuncu tepeden saat yönünde, ŞARJ mavi
+//    tepeden ters yönde, her biri çeyrek tur. Alt yarı batarya: soldan (9 yönü) aşağı doğru,
+//    dolu batarya = yarım tur. Ortada V8 devri, altında (kameradan) batarya yüzdesi.
 // Sabit katman boyut değişince bir kez çizilir; her karede yalnız değişen kısım çizilir.
 
 const DPR = Math.min(window.devicePixelRatio || 1, 2);
 const FONT = '"Saira Semi Condensed", system-ui, sans-serif';
-const ORANGE = '#f9b10f', CYAN = '#2bb7e6';
+const ORANGE = '#f9b10f', CYAN = '#2bb7e6', BATT = '#82d4ea';
 const FILL_HI = '#eceeeb', FILL_LO = '#a9ada9', TRACK = 'rgba(120,112,106,.42)';
 const SEP = 'rgba(10,8,8,.85)';
 const ang = (deg) => ((deg - 90) * Math.PI) / 180; // 0° = tepe, saat yönü +
@@ -98,7 +99,7 @@ export class HizKadrani extends Base {
 }
 
 export class GucKadrani extends Base {
-  constructor(cv, { powerSpan = 180, regenSpan = 90 } = {}) {
+  constructor(cv, { powerSpan = 90, regenSpan = 90 } = {}) {
     super(cv);
     this.powerSpan = powerSpan;   // tam güç = tepeden saat yönünde bu kadar derece
     this.regenSpan = regenSpan;   // tam şarj = tepeden ters yönde
@@ -129,10 +130,10 @@ export class GucKadrani extends Base {
     };
     label('ŞARJ', -22, R * 1.1);
     label('GÜÇ', 18, R * 1.1);
-    label('DEVİR', 180, R * 1.1);
+    label('BATARYA', 180, R * 1.1);
   }
 
-  /** s: {power 0..1, regen 0..1, rpm, limiter, flash, on} */
+  /** s: {power 0..1, regen 0..1, battery 0..1|null, rpm, limiter, flash, on} */
   draw(s) {
     const p = this.prepare();
     if (!p) return;
@@ -140,6 +141,7 @@ export class GucKadrani extends Base {
     const bw = R * 0.13, rm = R - bw / 2;
     if (s.power > 0.005) band(c, cx, cy, rm, 0, this.powerSpan * Math.min(1, s.power), ORANGE, bw);
     if (s.regen > 0.005) band(c, cx, cy, rm, -this.regenSpan * Math.min(1, s.regen), 0, CYAN, bw);
+    if (s.battery > 0.005) band(c, cx, cy, rm, 270 - 180 * Math.min(1, s.battery), 270, BATT, bw);
     separators(c, cx, cy, R - bw, R, 0, 360, 45);
     // tepe ayırıcısı
     separators(c, cx, cy, R - bw, R, -45, 45, 45);
@@ -150,9 +152,13 @@ export class GucKadrani extends Base {
     c.font = `500 ${Math.round(R * 0.15)}px ${FONT}`;
     c.fillStyle = s.limiter ? '#ff3b47' : '#e8e4e0';
     c.fillText(s.limiter ? 'KESİCİ' : s.on ? 'dev/dk' : 'KAPALI', cx, cy + R * 0.32);
-    // Togg'daki batarya simgesinin yerinde: küçük V8 rozeti
     c.font = `800 ${Math.round(R * 0.13)}px ${FONT}`;
     c.fillStyle = s.on ? CYAN : '#5d5853';
-    c.fillText('V8', cx, cy + R * 0.6);
+    c.fillText('V8', cx, cy - R * 0.42);
+    if (s.battery != null) {
+      c.font = `600 ${Math.round(R * 0.15)}px ${FONT}`;
+      c.fillStyle = BATT;
+      c.fillText(`%${Math.round(s.battery * 100)}`, cx, cy + R * 0.62);
+    }
   }
 }

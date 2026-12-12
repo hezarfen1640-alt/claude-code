@@ -185,3 +185,115 @@ export class ArcScale {
   get fullDeg() { return 1 / this.k; }
   frac(deg) { return this.k * deg; }
 }
+
+/**
+ * İvme botu: Togg'un hızının zamana göre değişiminden aracın ivmesini hesaplar (hızın
+ * kendisinden değil). Ekrandaki hız 1 km/s adımlı ve kamera gecikmeli olduğundan:
+ *  - ölçülen ivme: son 0,5 sn'deki hız noktalarına doğru uydurma (fren/gaz ~0,3 sn'de görünür)
+ *  - GÜÇ/ŞARJ halkası pedalı anında gösterir: bot, halka açısı -> ivme ilişkisini
+ *    (a ≈ k · açı + c) sürüşte öğrenir ve ölçülen ivmenin gecikmesini halkanın değişimiyle kapatır:
+ *      ivme = ölçülen + k · (şimdiki açı − ölçüm penceresindeki ortalama açı)
+ */
+/**
+ * İvme botu: gaz/fren HIZDAN değil, Togg hızının zamanla değişiminden (dv/dt) çıkar.
+ * Kameranın okuduğu km/s değerlerine kısa pencerede doğru uydurur -> ölçülen ivme.
+ * Pencere ortalaması gecikmeli olduğundan, GÜÇ/ŞARJ halkasının son değişimini "ileri
+ * tahmin" olarak ekler. Halka gücü gösterir (P = m·a·v + direnç·v), bu yüzden bot
+ * halka açısı ile a·v (kütle başına güç) arasındaki bağı yolda öğrenir; düşük hızda
+ * ileri tahmin sınırlı kalır (çok yavaşken fazla gaz vermez).
+ */
+export class AccelBot {
+  constructor({ win = 0.5, vMin = 6 } = {}) {
+    this.win = win;
+    this.vMin = vMin;
+    this.reset();
+  }
+
+  reset() {
+    this.v = [];            // [t, v m/s]
+    this.r = [];            // [t, halka açısı (GÜÇ +, ŞARJ −)]
+    this.meas = null; this.measT = -1e9; this.vNow = 0;
+    // a·v ≈ kp·GÜÇ° + kr·ŞARJ°(−) + c  (ön kabul: çeyrek tur GÜÇ = 160 kW·0.9 / 2200 kg ≈ 65 W/kg,
+    // ŞARJ yarı ölçekli). GÜÇ ve ŞARJ ayrı öğrenilir.
+    this.th = [65 / 90, 40 / 90, -3];
+    this.P = [[0.05, 0, 0], [0, 0.05, 0], [0, 0, 20]];
+    this.n = 0;
+    this.res = 1;
+  }
+
+  static slope(pts, t, win) {
+    let n = 0, st = 0, sv = 0, stt = 0, stv = 0, t0 = Infinity;
+    for (const [ti, v] of pts) {
+      if (ti < t - win || ti > t) continue;
+      const x = ti - t;
+      n++; st += x; sv += v; stt += x * x; stv += x * v;
+      if (ti < t0) t0 = ti;
+    }
+    if (n < 3 || t - t0 < 0.6 * win) return null;
+    const d = n * stt - st * st;
+    return d > 1e-9 ? (n * stv - st * sv) / d : null;
+  }
+
+  /** [GÜÇ ortalaması, ŞARJ ortalaması (≤0)] ya da null */
+  meanRing(t0, t1) {
+    let p = 0, q = 0, n = 0;
+    for (const [t, x] of this.r) if (t >= t0 && t <= t1) { if (x > 0) p += x; else q += x; n++; }
+    return n ? [p / n, q / n] : null;
+  }
+
+  /** Togg'dan okunan hız (m/s) ve ölçüm zamanı (sn) */
+  speed(t, v) {
+    this.v.push([t, v]);
+    while (this.v.length && t - this.v[0][0] > 2) this.v.shift();
+    this.vNow = v;
+    const a = AccelBot.slope(this.v, t, this.win);
+    if (a == null) return;
+    this.meas = Math.max(-10, Math.min(8, a)); this.measT = t;
+    // öğrenme: pencere ortasındaki hızla kütle başına güç, aynı penceredeki ortalama halka
+    const x = this.meanRing(t - this.win, t);
+    if (x != null && v > 3) this.fit([x[0], x[1], 1], this.meas * Math.max(v - this.meas * this.win / 2, 0.5));
+  }
+
+  /** Halka açısı: GÜÇ derece (+) ya da ŞARJ derece (−) */
+  ring(t, deg) {
+    this.r.push([t, deg]);
+    while (this.r.length && t - this.r[0][0] > 2) this.r.shift();
+  }
+
+  fit(phi, y, lam = 0.995) {
+    const P = this.P, N = phi.length;
+    const Pp = P.map((row) => row.reduce((s, v, j) => s + v * phi[j], 0));
+    const den = lam + phi.reduce((s, v, j) => s + v * Pp[j], 0);
+    const g = Pp.map((v) => v / den);
+    const e = y - phi.reduce((s, v, j) => s + v * this.th[j], 0);
+    // tek kötü okumaya karşı: çok büyük hatayı kırp
+    const lim = 4 * Math.sqrt(this.res) + 2;
+    const ec = Math.max(-lim, Math.min(lim, e));
+    this.th = this.th.map((v, j) => v + g[j] * ec);
+    for (let a = 0; a < N; a++) for (let b = 0; b < N; b++) P[a][b] = (P[a][b] - g[a] * Pp[b]) / lam;
+    this.th[0] = Math.max(20 / 90, Math.min(200 / 90, this.th[0]));
+    this.th[1] = Math.max(10 / 90, Math.min(200 / 90, this.th[1]));
+    this.th[2] = Math.max(-30, Math.min(10, this.th[2]));
+    this.res += (e * e - this.res) * 0.05;
+    this.n++;
+  }
+
+  /** 1 derece GÜÇ başına kütle başına güç (W/kg) */
+  get k() { return this.th[0]; }
+  /** 1 derece ŞARJ başına (W/kg) */
+  get kr() { return this.th[1]; }
+  get learned() { return this.n >= 40; }
+
+  /** t anındaki ivme (m/s²) ya da null (hız ölçümü yok/bayat) */
+  accel(t) {
+    if (this.meas == null || t - this.measT > 0.6) return null;
+    const last = this.r.length ? this.r[this.r.length - 1] : null;
+    if (!last || t - last[0] > 0.4) return this.meas;
+    const avg = this.meanRing(this.measT - this.win, this.measT);
+    const now = this.meanRing(last[0] - 0.14, last[0]);     // son ~2 kare: okuma titremesini azaltır
+    if (avg == null) return this.meas;
+    // halkanın son değişimi -> ivme değişimi (düşük hızda sınırlı)
+    const lead = (this.k * (now[0] - avg[0]) + this.kr * (now[1] - avg[1])) / Math.max(this.vNow, this.vMin);
+    return this.meas + Math.max(-3, Math.min(3, lead));
+  }
+}

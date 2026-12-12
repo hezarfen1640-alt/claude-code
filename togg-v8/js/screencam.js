@@ -433,7 +433,18 @@ export function digitGroups(comps, w, h, minH = 7) {
       g.push(b); used[j] = 1;
     }
     const box = { x0: Math.min(...g.map((b) => b.x0)), y0: Math.min(...g.map((b) => b.y0)), x1: Math.max(...g.map((b) => b.x1)), y1: Math.max(...g.map((b) => b.y1)) };
-    groups.push({ ...box, h: box.y1 - box.y0 + 1, count: g.length });
+    const gh = box.y1 - box.y0 + 1;
+    // bir kelimenin parçası mı ("km/s" içindeki "s" = 5 sanılmasın): aynı taban çizgisinde,
+    // benzer boyda bitişik başka bir şekil (harf) varsa rakam dizisi değildir
+    const inG = new Set(g);
+    const word = comps.some((b) => {
+      if (inG.has(b)) return false;
+      const bh = b.y1 - b.y0 + 1;
+      if (bh < 0.5 * gh || bh > 1.4 * gh || Math.abs(b.y1 - box.y1) > 0.25 * gh) return false;
+      const gap = b.x0 > box.x1 ? b.x0 - box.x1 : box.x0 - b.x1;
+      return gap > -0.1 * gh && gap < 0.6 * gh;
+    });
+    if (!word) groups.push({ ...box, h: gh, count: g.length });
   }
   return groups.sort((a, b) => b.h - a.h);
 }
@@ -679,6 +690,31 @@ function fontTemplates() {
 
 const ctx2d = (cv) => cv.getContext('2d', { willReadFrequently: true });
 
+/**
+ * Telefon yan (yatay) ya da ters tutulunca kamera görüntüsündeki ekran döner. İşleme
+ * öncesi kare rot derece (0/90/180/270, saat yönü) döndürülür; noktalar iki yönde çevrilir.
+ * W, H: kameranın kendi görüntü boyu.
+ */
+export function rotPoint(x, y, rot, W, H) {
+  return rot === 90 ? [H - y, x] : rot === 270 ? [y, W - x] : rot === 180 ? [W - x, H - y] : [x, y];
+}
+export function unrotPoint(x, y, rot, W, H) {
+  return rot === 90 ? [y, H - x] : rot === 270 ? [W - y, x] : rot === 180 ? [W - x, H - y] : [x, y];
+}
+function drawRotated(src, rot, cv, cx) {
+  const W = src.videoWidth || src.width, H = src.videoHeight || src.height;
+  const w = rot === 90 || rot === 270 ? H : W, h = rot === 90 || rot === 270 ? W : H;
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  if (rot === 90) cx.setTransform(0, 1, -1, 0, H, 0);
+  else if (rot === 270) cx.setTransform(0, -1, 1, 0, 0, W);
+  else if (rot === 180) cx.setTransform(-1, 0, 0, -1, W, H);
+  else cx.setTransform(1, 0, 0, 1, 0, 0);
+  cx.drawImage(src, 0, 0);
+  cx.setTransform(1, 0, 0, 1, 0, 0);
+  return cv;
+}
+const ROTS = [0, 90, 270, 180];
+
 export class ScreenCam {
   constructor({ onSpeed, onPower, onStatus } = {}) {
     this.onSpeed = onSpeed || (() => {});
@@ -694,6 +730,9 @@ export class ScreenCam {
     this.dCv = document.createElement('canvas'); this.dCtx = ctx2d(this.dCv);   // arama
     this.sCv = document.createElement('canvas'); this.sCtx = ctx2d(this.sCv);   // rakam okuma
     this.gCv = document.createElement('canvas'); this.gCtx = ctx2d(this.gCv);   // güç halkası
+    this.rCv = document.createElement('canvas'); this.rCtx = ctx2d(this.rCv);   // döndürülmüş kare
+    this.rot = this.ref && this.ref.rot ? this.ref.rot : 0;   // telefon tutuş yönü (kendiliğinden bulunur)
+    this.noRead = 0;
     this.fontT = null;
     this.T = null;
     this.learned = this.loadLearned();
@@ -839,7 +878,10 @@ export class ScreenCam {
     for (const sc of sc0 < 0.75 ? [sc0, Math.min(1, 2 * sc0)] : [sc0]) {
       const cands = rankGroups(this.candidates(src, 0, 0, W, H, sc, Math.round(14 * Math.sqrt(sc / sc0)), light));
       let n = 0;
-      for (const c of cands.slice(0, 10)) {
+      // arkadaki bina, ağaç gibi büyük şekiller rakamdan önce sıralanabilir: süre bütçesiyle çok aday
+      const t0 = performance.now();
+      for (const c of cands.slice(0, 30)) {
+        if (performance.now() - t0 > 12) break;
         if (reads.some((r) => Math.abs(r.cx - (c.x0 + c.x1) / 2) < r.h && Math.abs(r.cy - (c.y0 + c.y1) / 2) < r.h)) continue;
         const a = this.readAt(src, c);
         if (a && plausibleRead(a.res, c.count) && a.h > 0.5 * c.h) { reads.push(a); n++; }
@@ -875,9 +917,9 @@ export class ScreenCam {
 
   /** Bu sayının çevresi alttan kapalı bir halka mı (batarya yüzdesi = güç kadranının ortası) */
   isBattery(src, a) {
-    const g = this.ref && this.ref.g;
-    if (!g) return false;
-    const gw = 160, R = 66, side = (g.r * a.h * gw) / R;
+    // ayar yoksa Togg'daki oran: güç halkası ≈ 2,6 rakam boyu
+    const gr = this.ref && this.ref.g ? this.ref.g.r : 2.6;
+    const gw = 160, R = 66, side = (gr * a.h * gw) / R;
     if (this.gCv.width !== gw) { this.gCv.width = this.gCv.height = gw; }
     this.gCtx.fillStyle = '#000';
     this.gCtx.fillRect(0, 0, gw, gw);
@@ -891,7 +933,10 @@ export class ScreenCam {
   process(t) {
     const tMeas = t - this.lag;
     const locked = !!(this.lock && t - this.lock.t < 0.6);
-    let a = this.detect(this.video, t);
+    const V = this.video;
+    this.vw = V.videoWidth; this.vh = V.videoHeight;
+    const src = this.rot ? drawRotated(V, this.rot, this.rCv, this.rCtx) : V;
+    let a = this.detect(src, t);
     if (a) {
       // eğim: 2+ rakamdan ölçülür ve kareler boyunca yumuşatılır; tek rakamda önceki korunur
       const prevAng = this.lock && t - this.lock.t < 2 ? this.lock.ang : 0;
@@ -899,19 +944,27 @@ export class ScreenCam {
     }
     let p = null;
     if (a && this.ref && this.ref.g) {
-      p = this.readPower(this.video, a);
+      p = this.readPower(src, a);
       // batarya yüzdesiyle doğrulanmamış okuma: çevresi tam halkaysa ya da (yeni okumada)
       // tahmin edilen yerde güç halkası yoksa bu sayı hız değil, batarya yüzdesidir
-      if (!a.confirmed && (!p || !locked) && this.isBattery(this.video, a)) { a = null; p = null; this.lock = null; }
+      if (!a.confirmed && (!p || !locked) && this.isBattery(src, a)) { a = null; p = null; this.lock = null; }
       else if (!p && !a.confirmed && !locked) a = null;
-    }
+    } else if (a && !a.confirmed && !locked && this.isBattery(src, a)) a = null;   // ayar öncesi de
     this.last.speedRaw = a ? a.res : null;
+    // hiçbir şey okunamıyorsa telefon yan/ters tutuluyor olabilir: sıradaki yönü dene
+    if (a || locked) this.noRead = 0;
+    else if (++this.noRead >= 4) {
+      this.noRead = 0;
+      this.rot = ROTS[(ROTS.indexOf(this.rot) + 1) % ROTS.length];
+      this.lock = null;
+    }
     if (a) {
       this.lock = { cx: a.cx, cy: a.cy, h: a.h, ang: a.ang, t };
-      this.last.anchor = { ...a, t };
+      this.last.anchor = { ...a, t, rot: this.rot };
       this.acceptSpeed(a.res, tMeas);
       // batarya: sayı okunduysa o (kesin), yoksa halkanın alt yarısındaki dolgu
       if (p && a.battery != null) p.battery = a.battery / 100;
+      if (this.last.dial) this.last.dial.rot = this.rot;
       this.last.power = p ? { ...p, t } : null;
       if (p) this.onPower(p.power, p.regen, tMeas, p.battery);
     } else {
@@ -919,7 +972,7 @@ export class ScreenCam {
       // rakam bu karede okunamadı (bulanık, parlama) ama kilit taze: halkayı son yerden oku,
       // gaz/fren takibi kesilmesin
       if (this.lock && t - this.lock.t < 0.3 && this.ref && this.ref.g) {
-        const p = this.readPower(this.video, this.lock);
+        const p = this.readPower(src, this.lock);
         this.last.power = p ? { ...p, t } : this.last.power;
         if (p) this.onPower(p.power, p.regen, tMeas, null);
       }
@@ -952,11 +1005,30 @@ export class ScreenCam {
    */
   buildRef(src, box, dial) {
     if (!this.T) this.T = this.templates();
-    const a = this.readAt(src, { x0: box.x, y0: box.y, x1: box.x + box.w, y1: box.y + box.h }, false);
-    if (!a || a.res.conf < 0.3) return null;
-    const ref = { light: a.res.light, g: dial ? relativeDial(a, dial.cx, dial.cy, dial.r) : null };
-    return { ref, anchor: a };
+    const W = src.width, H = src.height;
+    let best = null;
+    // telefon yan ya da ters tutulduysa rakamlar dönüktür: dört yönü de dene
+    for (const rot of ROTS) {
+      const fr = rot ? drawRotated(src, rot, this.rCv, this.rCtx) : src;
+      const p0 = rotPoint(box.x, box.y, rot, W, H), p1 = rotPoint(box.x + box.w, box.y + box.h, rot, W, H);
+      const bb = { x0: Math.min(p0[0], p1[0]), y0: Math.min(p0[1], p1[1]), x1: Math.max(p0[0], p1[0]), y1: Math.max(p0[1], p1[1]) };
+      const a = this.readAt(fr, bb, false);
+      if (a && a.res.conf >= 0.3 && (!best || a.res.conf > best.a.res.conf + 0.05)) best = { a, rot };
+    }
+    if (!best) return null;
+    const { a, rot } = best;
+    let g = null;
+    if (dial) {
+      const [cx, cy] = rotPoint(dial.cx, dial.cy, rot, W, H);
+      g = relativeDial(a, cx, cy, dial.r);
+    }
+    this.rot = rot;
+    this.lock = null;
+    return { ref: { light: a.res.light, g, rot }, anchor: a };
   }
+
+  /** İşlenen (döndürülmüş) karedeki noktayı kameranın kendi görüntüsüne çevir (çizim için) */
+  toVideo(x, y, rot = this.rot) { return unrotPoint(x, y, rot, this.vw || 0, this.vh || 0); }
 
   /**
    * Bot: kesin okuma (GPS'le tutarlı ve kararlı) Togg yazı tipini öğretir.

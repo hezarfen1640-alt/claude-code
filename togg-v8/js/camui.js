@@ -180,22 +180,26 @@ export class CalibrationUI {
     const L = this.cam.last;
     const a = L.anchor && now - L.anchor.t < 0.4 ? L.anchor : null;
     if (a) {
-      const b = a.box;
+      // kamera işlerken kareyi telefonun tutuş yönüne göre döndürür: çizim için geri çevir
+      const cam = this.cam, r = a.rot || 0, V = (x, y) => cam.toVideo(x, y, r);
+      const b = a.box, pts = [V(b.x0, b.y0), V(b.x1, b.y0), V(b.x1, b.y1), V(b.x0, b.y1)];
       c.strokeStyle = '#3ddc84';
-      c.strokeRect(X(b.x0), Y(b.y0), (b.x1 - b.x0) * s, (b.y1 - b.y0) * s);
+      c.beginPath(); pts.forEach(([x, y], i) => (i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y)))); c.closePath(); c.stroke();
       c.fillStyle = '#3ddc84';
-      c.fillText(`${a.res.value} km/s · %${Math.round(a.res.conf * 100)}`, X(b.x0), Y(b.y0) - 6);
+      const top = pts.reduce((m, q) => (q[1] < m[1] ? q : m));
+      c.fillText(`${a.res.value} km/s · %${Math.round(a.res.conf * 100)}`, X(top[0]), Y(top[1]) - 6);
       const d = L.dial;
-      if (d && this.cam.ref && this.cam.ref.g) {
+      if (d && cam.ref && cam.ref.g) {
+        const [dx, dy] = V(d.cx, d.cy);
         c.strokeStyle = d.fit ? '#ff8a3d' : 'rgba(255,138,61,.5)';
-        c.beginPath(); c.arc(X(d.cx), Y(d.cy), d.r * s, 0, Math.PI * 2); c.stroke();
+        c.beginPath(); c.arc(X(dx), Y(dy), d.r * s, 0, Math.PI * 2); c.stroke();
         const pw = L.power && now - L.power.t < 0.4 ? L.power : null;
         if (pw) {
           // okunan GÜÇ (turuncu) / ŞARJ (mavi) yayını kadranın biraz dışına çiz
-          const rr = (d.r * 1.08) * s, base = a.ang - Math.PI / 2;
+          const rr = (d.r * 1.08) * s, base = a.ang - Math.PI / 2 - (r * Math.PI) / 180;
           c.lineWidth = 5;
-          if (pw.power > 0) { c.strokeStyle = '#f9b10f'; c.beginPath(); c.arc(X(d.cx), Y(d.cy), rr, base, base + (pw.power * Math.PI) / 180); c.stroke(); }
-          if (pw.regen > 0) { c.strokeStyle = '#2bb7e6'; c.beginPath(); c.arc(X(d.cx), Y(d.cy), rr, base - (pw.regen * Math.PI) / 180, base); c.stroke(); }
+          if (pw.power > 0) { c.strokeStyle = '#f9b10f'; c.beginPath(); c.arc(X(dx), Y(dy), rr, base, base + (pw.power * Math.PI) / 180); c.stroke(); }
+          if (pw.regen > 0) { c.strokeStyle = '#2bb7e6'; c.beginPath(); c.arc(X(dx), Y(dy), rr, base - (pw.regen * Math.PI) / 180, base); c.stroke(); }
           c.lineWidth = 2;
         }
       }

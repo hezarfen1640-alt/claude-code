@@ -1,9 +1,9 @@
 // node test/sim.mjs  — araç modeli, sensör füzyonu ve ses motoru testleri
-import { SPEC, simulateAccel, estimateLoad, VirtualEngine } from '../js/vehicle.js';
-import { SpeedFusion, AxisLearner, speedSlope } from '../js/fusion.js';
+import { SPEC, simulateAccel, estimateLoad, VirtualEngine, maxTractiveForce, resistForce, totalMass } from '../js/vehicle.js';
+import { SpeedFusion, AxisLearner } from '../js/fusion.js';
 import { EngineDSP } from '../js/engine-dsp.js';
-import { CalibrationBot, ArcScale } from '../js/bot.js';
-import { readNumber, glyphVector, glyphVariants, powerArc, pickSpeed, rankGroups, localBinary, components, digitGroups, resample, anchorFrom, dialFromAnchor, plausibleRead, relativeDial, refineCircle, toGray } from '../js/screencam.js';
+import { CalibrationBot, ArcScale, AccelBot } from '../js/bot.js';
+import { readNumber, glyphVector, glyphVariants, powerArc, pickSpeed, rankGroups, rotPoint, unrotPoint, localBinary, components, digitGroups, resample, anchorFrom, dialFromAnchor, plausibleRead, relativeDial, refineCircle, toGray } from '../js/screencam.js';
 import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 
 let fails = 0;
@@ -256,6 +256,30 @@ const check = (name, ok, info) => {
   const blank = new Uint8Array(160 * 70).fill(40);
   check('kamera: boş ekranda okuma yok', readNumber(blank, 160, 70, T) === null, '');
 
+  // "km/s" içindeki "s" tek başına rakam ("5") sanılmamalı; tek başına "5" ise bulunmalı
+  {
+    const W = 200, H = 80;
+    const mk = (withLetters) => {
+      const img = new Uint8Array(W * H).fill(15);
+      drawDigit(img, W, 5, 120, 20, 14, 30, 2.5, 230);                 // "s" ≈ 5
+      if (withLetters) {
+        for (let y = 20; y <= 50; y++) for (let x = 70; x <= 104; x++) if (x % 12 < 3 || y < 23) img[y * W + x] = 230;   // "m" (geniş harf)
+        for (let y = 20; y <= 50; y++) { const x = Math.round(112 - (y - 20) * 0.2); img[y * W + x] = img[y * W + x + 1] = 230; }   // "/"
+      }
+      return digitGroups(components(localBinary(img, W, H, 14, true), W, H), W, H).filter((g) => g.x0 >= 115);
+    };
+    check('kamera: "km/s" harfi rakam sanılmıyor', mk(false).length === 1 && mk(true).length === 0, `tek "5": ${mk(false).length} grup, kelime içinde: ${mk(true).length} grup`);
+  }
+  // telefon yan/ters tutulunca kare döndürülür: nokta dönüşümleri tutarlı
+  {
+    let ok = true;
+    for (const rot of [0, 90, 180, 270]) {
+      const [x, y] = rotPoint(100, 40, rot, 1280, 720), [u, v] = unrotPoint(x, y, rot, 1280, 720);
+      if (Math.abs(u - 100) > 1e-9 || Math.abs(v - 40) > 1e-9) ok = false;
+    }
+    check('kamera: yatay/ters tutuş dönüşümü', ok, '0/90/180/270°');
+  }
+
   // Togg'un sağ kadranı (fotoğraftan ölçülen oranlar): bant 0,87-0,96 R, ince açık kenar çizgileri,
   // 45°'de bölme çizgileri, GÜÇ turuncu (tepeden saat yönü), ŞARJ mavi (ters yön), her biri en çok
   // çeyrek tur; batarya açık mavi, 270°'den aşağı doğru (dolu = yarım tur), ortada batarya yüzdesi.
@@ -405,24 +429,70 @@ const check = (name, ok, info) => {
   }
 }
 
-// 4c) Kameradan okunan Togg hızıyla fren algılama (1 km/s adımlı ekran, 30 kare/sn)
+// 4c) İvme botu: Togg hızının zamanla değişiminden ivme (1 km/s adımlı ekran, 15 kare/sn,
+//     kamera gecikmesi). GÜÇ/ŞARJ halkası yalnız ileri tahmin olarak kullanılır.
 {
-  const run = (accFn, T) => {
-    const hist = [];
-    let v = 80 / 3.6, firstBrake = null, falseBrake = 0;
-    for (let t = 0; t < T; t += 1 / 30) {
-      v = Math.max(0, v + accFn(t) / 30);
-      hist.push([t, Math.round(v * 3.6) / 3.6]);         // ekrandaki tam sayı km/s
-      while (hist.length && t - hist[0][0] > 1.5) hist.shift();
-      const a = speedSlope(hist, t, 0.6);
-      if (a != null && a < -1) { if (accFn(t) < -1) firstBrake ??= t; else falseBrake++; }
-    }
-    return { firstBrake, falseBrake };
+  const m = totalMass() * SPEC.rotInertia;
+  const DEG = 90 / SPEC.powerW;                          // halka: 90° = 160 kW (elektrik)
+  const ringOf = (a, v) => {
+    const P = (m * a + resistForce(v, 0)) * v;
+    return P >= 0 ? (P / SPEC.driveEff) * DEG : Math.max(-89, P * SPEC.driveEff * DEG * 2);
   };
-  const brake = run((t) => (t < 3 ? 0.3 * Math.sin(t * 3) : -3), 4.5);   // seyir, sonra 3 m/s² fren
-  const soft = run((t) => 0.6 * Math.sin(t * 1.5), 8);                    // yumuşak gaz/bırakma: fren yok
-  check('kamera hızından fren algılama', brake.firstBrake != null && brake.firstBrake - 3 < 0.45 && brake.falseBrake === 0 && soft.falseBrake === 0,
-    `freni ${brake.firstBrake != null ? Math.round((brake.firstBrake - 3) * 1000) : '-'} ms'de algıladı, seyirde yanlış fren ${brake.falseBrake + soft.falseBrake}`);
+  const rnd = (() => { let s = 11; return () => ((s = (s * 16807) % 2147483647) / 2147483647); })();
+  // accFn: gerçek ivme; useRing: halka okunuyor mu
+  const run = (accFn, T, v0, useRing = true, bot = new AccelBot()) => {
+    let v = v0;
+    const out = [];
+    const fps = 15;
+    for (let i = 0; i * (1 / fps) < T; i++) {
+      const t = i / fps;
+      const a = accFn(t);
+      v = Math.max(0, v + a / fps);
+      bot.speed(t, Math.round(v * 3.6) / 3.6);         // ekrandaki tam sayı km/s
+      if (useRing) bot.ring(t, ringOf(a, v) + (rnd() - 0.5) * 3);
+      const est = bot.accel(t);
+      out.push({ t, a, v, est, load: est == null ? null : estimateLoad(est, v, 0) });
+    }
+    return { out, bot };
+  };
+  // a) çok yavaş: 5 km/s'de hafif hızlanma (0,8 m/s²) -> az gaz (eski hesap: halka gücü / hız -> tam gaz)
+  const slow = run((t) => (t < 1 ? 0 : 0.8), 3, 5 / 3.6).out.filter((o) => o.t > 2 && o.load != null);
+  const slowLoad = slow.reduce((s, o) => s + o.load, 0) / slow.length;
+  const vv = Math.max(5 / 3.6, 1);
+  // eski hesap: halka gücü / hız; halka okumasında yalnız 4° hata (eğim, kenar) olsa bile
+  const oldLoad = Math.min(1.05, (((ringOf(0.8, 5 / 3.6) + 4) / 90) * SPEC.powerW * SPEC.driveEff) / (maxTractiveForce(vv) * vv));
+  check('ivme botu: çok yavaşken fazla gaz yok', slowLoad > 0.1 && slowLoad < 0.45,
+    `5 km/s, 0,8 m/s²: gaz %${Math.round(slowLoad * 100)} (eski hesap, halkada 4° okuma hatasıyla %${Math.round(oldLoad * 100)})`);
+
+  // b) seyirde yanlış gaz/fren yok, frene basınca hızlı tepki; halka gecikmeyi kısaltır
+  const brakeAt = (useRing) => {
+    const r = run((t) => (t < 4 ? 0.3 * Math.sin(t * 3) : -3), 5.5, 80 / 3.6, useRing).out;
+    const first = r.find((o) => o.t >= 4 && o.est != null && o.est < -1);
+    const falseB = r.filter((o) => o.t < 4 && o.est != null && o.est < -1).length;
+    return { ms: first ? Math.round((first.t - 4) * 1000) : null, falseB };
+  };
+  const bR = brakeAt(true), bN = brakeAt(false);
+  const soft = run((t) => 0.6 * Math.sin(t * 1.5), 8, 60 / 3.6).out.filter((o) => o.est != null && o.est < -1.2).length;
+  check('ivme botu: fren algılama', bR.ms != null && bR.ms <= 200 && bN.ms != null && bN.ms <= 450 && bR.falseB + bN.falseB + soft === 0,
+    `fren: halkayla ${bR.ms} ms, yalnız hızdan ${bN.ms} ms; seyirde yanlış fren ${bR.falseB + bN.falseB + soft}`);
+
+  // c) gaz: 50 km/s'de 2,5 m/s² -> ivme doğru izleniyor
+  const g = run((t) => (t < 2 ? 0 : 2.5), 4, 50 / 3.6).out.filter((o) => o.t > 2.6 && o.est != null);
+  const gErr = g.reduce((s, o) => s + Math.abs(o.est - o.a), 0) / g.length;
+  check('ivme botu: gaz ivmesini izleme', gErr < 0.5, `2,5 m/s² hızlanmada ortalama hata ${gErr.toFixed(2)} m/s²`);
+
+  // d) halka -> kütle başına güç bağını yolda öğrenme
+  const bot = new AccelBot();
+  bot.th[0] = 30 / 90;                                  // yanlış başlangıç
+  let t0 = 0;
+  for (let k = 0; k < 12; k++) {
+    const A = 0.5 + 2 * rnd(), sg = k % 3 === 2 ? -1 : 1;
+    run((t) => (t < 1.5 ? sg * A : 0), 3, (30 + 60 * rnd()) / 3.6, true, bot);
+    bot.v = []; bot.r = []; t0 += 3;
+  }
+  const kTrue = (SPEC.powerW * SPEC.driveEff) / 90 / m, krTrue = SPEC.powerW / (2 * SPEC.driveEff) / 90 / m;
+  check('ivme botu: halka bağını öğrenme', bot.learned && Math.abs(bot.k / kTrue - 1) < 0.25 && Math.abs(bot.kr / krTrue - 1) < 0.35,
+    `1° GÜÇ = ${bot.k.toFixed(2)} W/kg (gerçek ${kTrue.toFixed(2)}), 1° ŞARJ = ${bot.kr.toFixed(2)} (gerçek ${krTrue.toFixed(2)}), ${bot.n} örnek`);
 }
 
 // 5) Varsayılan gerçek patlama kütüphanesi (sounds/pops.wav + pops.json)

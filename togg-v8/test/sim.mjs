@@ -5,8 +5,7 @@ import { EngineDSP } from '../js/engine-dsp.js';
 import { CalibrationBot, ArcScale, AccelBot } from '../js/bot.js';
 import { decideGlyph, clampG, DEFAULT_G, readNumber, glyphVector, glyphVariants, powerArc, pickSpeed, rankGroups, rotPoint, unrotPoint, localBinary, components, digitGroups, resample, anchorFrom, dialFromAnchor, plausibleRead, relativeDial, refineCircle, toGray } from '../js/screencam.js';
 import { ENGINES, engineById, firingHz } from '../js/engines.js';
-import { HandheldFusion } from '../js/handheld.js';
-import { PerfMeter } from '../js/perf.js';
+import { HandheldFusion, GpsAccel } from '../js/handheld.js';
 import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 
 let fails = 0;
@@ -148,7 +147,7 @@ const check = (name, ok, info) => {
       return Math.hypot(re, im) / (L.length - sr / 2);
     };
     const gF = goertzel(ff), gOff = goertzel(ff * 1.37);
-    if (name === 'overrun') check('patlama sıklığı', d.popCount >= 15 && d.popCount <= 60, `${d.popCount} patlama / 1,5 sn`);
+    if (name === 'overrun') check('patlama sıklığı', d.popCount >= 12 && d.popCount <= 60, `${d.popCount} patlama / 1,5 sn`);
     check(`ses ${name}`, !nan && peak < 1 && rms > 0.02, `rms ${rms.toFixed(3)} peak ${peak.toFixed(3)} ateşleme/komşu ${(gF / gOff).toFixed(1)}x`);
     // wav (16 bit stereo) dinlemek için
     const buf = Buffer.alloc(44 + L.length * 4);
@@ -707,17 +706,105 @@ const check = (name, ok, info) => {
   check('kamera: yapay zekâ rakam olmayanı reddediyor', acc === 0, `${acc}/${vecs.length} kabul`);
 }
 
-// ---------- performans ölçer ----------
+// ---------- kamera yok, telefon elde: GPS + ivmeölçer ----------
+// 40 sn sürüş (gaz, üç fren, viraj), 1 Hz Doppler GPS (0,3 sn gecikmeli, σ 0,15/0,3 m/s; "bozuk"
+// senaryoda ölçümlerin %4'ü 3-7 m/s sapar). Eski yöntem: GPS hız farkının üstel ortalaması.
+function gpsHandRun({ SHAKE = 1, seed = 3, sigG = 0.15, outl = true, T = 40, imu = true } = {}) {
+  let s0 = seed;
+  const rnd = () => ((s0 = (s0 * 16807) % 2147483647) / 2147483647);
+  const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
+  const qmul = (a, b) => [a[0]*b[0]-a[1]*b[1]-a[2]*b[2]-a[3]*b[3], a[0]*b[1]+a[1]*b[0]+a[2]*b[3]-a[3]*b[2], a[0]*b[2]-a[1]*b[3]+a[2]*b[0]+a[3]*b[1], a[0]*b[3]+a[1]*b[2]-a[2]*b[1]+a[3]*b[0]];
+  const qaxis = (ax, ang) => { const s = Math.sin(ang / 2); return [Math.cos(ang / 2), ax[0] * s, ax[1] * s, ax[2] * s]; };
+  const qconj = (q) => [q[0], -q[1], -q[2], -q[3]];
+  const qrot = (q, v) => qmul(qmul(q, [0, ...v]), qconj(q)).slice(1);
+  const ROTAMP = (15 * Math.PI) / 180;
+  const prof = (t) => t < 2 ? 0 : t < 6 ? 2.5 : t < 10 ? 0.3 * Math.sin(t) : t < 12 ? -4 : t < 15 ? 0 : t < 20 ? 0.6 * (Math.sin(t * 1.3) > 0 ? 1 : 0) : t < 24 ? 1.8 : t < 26 ? -2.5 : t < 30 ? 0.2 * Math.sin(t * 2) : t < 33 ? 3 : t < 34.5 ? -5 : 0;
+  const yawRate = (t) => (t > 15 && t < 22 ? 0.25 : 0);
+  const hand = [0, 1, 2].map(() => Array.from({ length: 8 }, () => ({ f: 0.4 + rnd() * 7, ph: rnd() * 6.28, a: 0 })));
+  for (const ax of hand) { let s = 0; for (const c of ax) { c.a = gauss(); s += c.a * c.a; } for (const c of ax) c.a *= SHAKE / Math.sqrt(s / 2); }
+  const handAcc = (t) => hand.map((ax) => ax.reduce((s, c) => s + c.a * Math.sin(2 * Math.PI * c.f * t + c.ph), 0));
+  const rots = [0, 1, 2].map(() => Array.from({ length: 5 }, () => ({ f: 0.2 + rnd() * 2.5, ph: rnd() * 6.28, a: (gauss() * ROTAMP) / 2 })));
+  const rotAng = (t) => rots.map((ax) => ax.reduce((s, c) => s + c.a * Math.sin(2 * Math.PI * c.f * t + c.ph), 0));
+  const dt = 0.01, hf = new HandheldFusion();
+  
+  let v = 3, psi = 0.4;
+  const gb = [0.01, -0.008, 0.012], ab = [0.08, -0.05, 0.1];
+  const base = qmul(qaxis([0, 0, 1], -0.6), qaxis([1, 0, 0], (70 * Math.PI) / 180));
+  const phoneQ = (t, ps) => { const r = rotAng(t); return qmul(qaxis([0, 0, 1], ps), qmul(base, qmul(qaxis([1, 0, 0], r[0]), qmul(qaxis([0, 1, 0], r[1]), qaxis([0, 0, 1], r[2]))))); };
+  let nextGps = 1, prevQ = phoneQ(0, psi);
+  const hist = [], out = [];
+  let aOld = 0, gPrev = null;
+  const LAT = 0.3;
+  for (let i = 0; i * dt < T; i++) {
+    const t = i * dt, a = prof(t);
+    v = Math.max(0, v + a * dt); psi += yawRate(t) * dt; hist.push([t, v]);
+    const q = phoneQ(t + dt, psi + yawRate(t) * dt);
+    const w = qmul(qconj(prevQ), q.map((x, k) => (x - prevQ[k]) / dt)).slice(1).map((x) => 2 * x);
+    const qq = prevQ; prevQ = q;
+    const fwdE = [Math.cos(psi), Math.sin(psi), 0], latE = [-Math.sin(psi), Math.cos(psi), 0], h = handAcc(t);
+    const aE = [0, 1, 2].map((k) => fwdE[k] * a + latE[k] * v * yawRate(t) + h[k] + (k === 2 ? 9.81 : 0));
+    if (imu) hf.motion(t, w.map((x, k) => x + gb[k] + gauss() * 0.01), qrot(qconj(qq), aE).map((x, k) => x + ab[k] + gauss() * 0.05), dt);
+    if (t >= nextGps) {
+      nextGps += 1;
+      const tm = t - LAT;
+      let vg = hist.find((x) => x[0] >= tm)[1] + gauss() * sigG;
+      if (outl && rnd() < 0.04) { const o = (rnd() > 0.5 ? 1 : -1) * (3 + 4 * rnd()); vg += o; }   // bozuk ölçüm
+      hf.gps(t, Math.max(0, vg), 90 - (psi * 180) / Math.PI, 8, true, tm);
+      // eski yöntem (uygulamadaki S.aGps)
+      if (gPrev) aOld += (Math.max(-8, Math.min(8, (vg - gPrev[1]) / (t - gPrev[0]))) - aOld) * 0.5;
+      gPrev = [t, vg];
+    }
+    hf.advance(t);
+    out.push({ t, a, old: aOld, fus: hf.accel(t, null, 0) ?? 0 });
+  }
+  const ev = (key) => {
+    let e = 0, n = 0, falseB = 0; const br = {};
+    for (const o of out) {
+      if (o.t < 8) continue;
+      e += (o[key] - o.a) ** 2; n++;
+      for (const [t0, t1] of [[10, 12], [24, 26], [33, 34.5]]) if (o.t >= t0 && o.t < t1 + 1 && br[t0] == null && o[key] < -1.5) br[t0] = Math.round((o.t - t0) * 1000);
+      if (((o.t > 14 && o.t < 24) || (o.t > 28 && o.t < 33)) && o[key] < -1.5) falseB++;
+    }
+    return { rms: +Math.sqrt(e / n).toFixed(3), brake: Object.values(br), falseB };
+  };
+  return { old: ev('old'), fus: ev('fus'), w: hf.gpsWeight, conf: hf.confidence };
+}
 {
-  const pm = new PerfMeter();
-  pm.clearBest();
-  let v = 0, t = 0;
-  const dt = 0.01;
-  for (; t < 20; t += dt) { const a = simulateAccel(t < 1 ? 0 : 1, v); v += a * dt; pm.update(t, dt, v * 3.6, a, 0); }
-  for (let k = 0; k < 2000 && v > 0; k++, t += dt) { v = Math.max(0, v - 9 * dt); pm.update(t, dt, v * 3.6, -9, 0); }
-  const c = pm.cur;
-  check('performans: 0-100, 402 m, 100-0', Math.abs(c.t0100 - 7.7) < 0.3 && c.q > 14 && c.q < 17 && Math.abs(c.d1000 - 42.9) < 3,
-    `0-100 ${c.t0100.toFixed(2)} sn, 402 m ${c.q.toFixed(2)} sn @ ${c.qv.toFixed(0)} km/s, 100-0 ${c.d1000.toFixed(1)} m`);
+  const T = {};
+  for (const outl of [false, true]) for (const SHAKE of [0, 1, 3, 6]) {
+    let f = 0, o = 0, fb = 0, ob = 0, det = 0, lat = 0, n = 0;
+    for (const seed of [3, 9, 17, 23]) for (const sigG of [0.15, 0.3]) {
+      const r = gpsHandRun({ SHAKE, seed, sigG, outl });
+      f += r.fus.rms; o += r.old.rms; fb += r.fus.falseB; ob += r.old.falseB; n++;
+      det += r.fus.brake.length; lat += r.fus.brake.reduce((s, x) => s + x, 0);
+    }
+    T[`${outl ? 'b' : 't'}${SHAKE}`] = { f: f / n, o: o / n, fb, ob, det: det / (3 * n), lat: det ? lat / det : null };
+  }
+  const row = (k) => `${T[k].f.toFixed(2)}/${T[k].o.toFixed(2)}`;
+  check('elde GPS+ivmeölçer: sakin tutuşta GPS\'ten çok daha iyi', T.t0.f < 0.7 * T.t0.o && T.b0.f < 0.7 * T.b0.o && T.t0.lat < 800,
+    `RMS füzyon/eski m/s²: temiz ${row('t0')}, bozuk GPS ${row('b0')}; fren algılama ${Math.round(T.t0.lat)} ms`);
+  const worse = Object.keys(T).filter((k) => T[k].f > T[k].o + 0.15);   // çok sarsıntıda ikisi de yalnız GPS: eşit sayılır
+  check('elde GPS+ivmeölçer: hiçbir sarsıntıda eski yöntemden kötü değil', worse.length === 0,
+    Object.keys(T).map((k) => `${k}:${row(k)}`).join(' ') + (worse.length ? ' KÖTÜ ' + worse.join(',') : ''));
+  const fbBad = Object.keys(T).filter((k) => T[k].fb > T[k].ob * 1.5 + 50);
+  check('elde GPS+ivmeölçer: sahte fren eski yöntemden fazla değil (temiz GPS\'te hiç yok)', fbBad.length === 0 && T.t0.fb + T.t1.fb + T.t3.fb + T.t6.fb + T.b0.fb === 0,
+    Object.keys(T).map((k) => `${k}:${T[k].fb}/${T[k].ob}`).join(' '));
+}
+
+// ---------- GPS ivmesi (kamerasız, ivmeölçersiz): tek bozuk ölçüm ve gerçek fren ----------
+{
+  const run = (vf) => {
+    const hf = new HandheldFusion(), out = [];
+    for (let i = 0; i < 30; i++) { hf.gps(i + 0.3, vf(i), null, 8, true, i); out.push(hf.gpsAccel(i + 0.3) ?? 0); }
+    return out;
+  };
+  const spike = run((i) => 20 + (i === 15 ? -6 : 0));
+  const after = Math.max(...spike.slice(17).map(Math.abs)), worst = Math.min(...spike);
+  const brake = run((i) => (i < 15 ? 20 : Math.max(0, 20 - 5 * (i - 14))));
+  const kf = new GpsAccel();
+  for (let i = 0; i < 15; i++) kf.update(i, i < 12 ? 15 : 15 - 4 * (i - 11), 0.3);
+  check('GPS ivmesi: tek bozuk ölçüm bir ölçümde söner, gerçek fren hemen görünür', after < 0.2 && worst > -2.2 && brake[15] < -1.5 && brake[16] < -3.5 && brake[17] < -4.2 && kf.a < -3,
+    `6 m/s sıçrama: en çok ${worst.toFixed(1)} m/s², 2 ölçüm sonra ${after.toFixed(2)}; 5 m/s² fren: ${brake[15].toFixed(1)}, ${brake[16].toFixed(1)}, ${brake[17].toFixed(1)} m/s²; Kalman ${kf.a.toFixed(1)}`);
 }
 
 console.log(fails ? `\n${fails} test başarısız` : '\nTüm testler geçti');

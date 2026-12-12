@@ -29,7 +29,11 @@ function rot(q, v) {
 }
 
 export class Ahrs {
-  constructor() { this.q = [1, 0, 0, 0]; this.init = false; this.kp = 0.5; this.gyroBias = [0, 0, 0]; }
+  constructor() {
+    this.q = [1, 0, 0, 0]; this.init = false; this.kp = 0.5; this.gyroBias = [0, 0, 0];
+    this.hs = [0, 0]; this.hl = [0, 0];   // dünya yatay ivmesi: kısa (0,4 sn) ve uzun (6 sn) ortalama
+    this.gateFloor = 0.2; this.gateScale = 0.4;
+  }
 
   /**
    * gyro: rad/s (cihaz x,y,z), acc: yerçekimli ivme m/s² (cihaz; durgunken yukarı +g),
@@ -62,7 +66,14 @@ export class Ahrs {
       const ex = uy * vz - uz * vy, ey = uz * vx - ux * vz, ez = ux * vy - uy * vx;
       // araç belirgin hızlanırken/frenlerken (kameradan bilinir) yerçekimine güvenme: o kısa
       // sürede yön yalnız jiroskopla izlenir
-      const trust = Math.max(0, 1 - Math.abs(n - 9.81) / 4) * Math.exp(-Math.abs(carAcc) / 0.6);
+      // ani yatay ivme (fren/gaz başlangıcı, kısa ortalama uzun ortalamadan sapınca): o sırada
+      // yerçekimi yönü düzeltilmez. Kalıcı küçük eğim hatası uzun ortalamada kaybolur, düzeltilir.
+      const he = rot(this.q, acc);
+      const ks = 1 - Math.exp(-dt / 0.4), kl = 1 - Math.exp(-dt / 6);
+      this.hs[0] += (he[0] - this.hs[0]) * ks; this.hs[1] += (he[1] - this.hs[1]) * ks;
+      this.hl[0] += (he[0] - this.hl[0]) * kl; this.hl[1] += (he[1] - this.hl[1]) * kl;
+      const trans = Math.hypot(this.hs[0] - this.hl[0], this.hs[1] - this.hl[1]);
+      const trust = Math.max(0, 1 - Math.abs(n - 9.81) / 4) * Math.exp(-Math.abs(carAcc) / 0.6) * (linEarth ? 1 : Math.max(this.gateFloor, Math.exp(-trans / this.gateScale)));
       const k = this.kp * trust;
       gx += k * ex; gy += k * ey; gz += k * ez;
       // yavaş jiroskop sapması öğrenimi
@@ -114,7 +125,22 @@ export class ForwardEarth {
   ref(t0, t1, aRef) {
     const m = this.mean(t0, t1);
     if (!m) return;
-    const x = m, P = this.P, lam = 0.996;
+    this.fit(m, aRef);
+  }
+
+  /**
+   * Fark ile öğrenme: iki aralığın ivmeölçer ortalamaları farkı ↔ referans ivme farkı.
+   * Yön takibindeki yavaş eğim hatası (dünya ekseninde sabit sapma) farkta kaybolur; GPS
+   * modunda (aracın ivmesi anlık bilinmediği için eğim hatası olabilir) bu kullanılır.
+   */
+  refPair(a0, a1, b0, b1, aA, aB) {
+    const ma = this.mean(a0, a1), mb = this.mean(b0, b1);
+    if (!ma || !mb) return;
+    this.fit([mb[0] - ma[0], mb[1] - ma[1]], aB - aA);
+  }
+
+  fit(x, aRef) {
+    const P = this.P, lam = 0.996;
     const Px = [P[0][0] * x[0] + P[0][1] * x[1], P[1][0] * x[0] + P[1][1] * x[1]];
     const den = lam + x[0] * Px[0] + x[1] * Px[1];
     const k = [Px[0] / den, Px[1] / den];
@@ -229,6 +255,53 @@ export class MotionFusion {
 }
 
 /**
+ * GPS hızından ivme: [hız, ivme] Kalman süzgeci (sabit ivme modeli, sarsıntı/jerk gürültüsü).
+ * Ham farkların ortalamasından (eski yöntem) hem daha az gürültülü hem daha az gecikmeli;
+ * fiziksel olarak imkânsız sıçramalar (bozuk GPS ölçümü) kapıdan geçmez.
+ */
+export class GpsAccel {
+  constructor(q = 4) { this.q = q; this.gate = 16; this.reset(); }
+  reset() { this.x = [0, 0]; this.P = [[25, 0], [0, 9]]; this.t = null; this.n = 0; this.rej = 0; }
+
+  /** tMeas: ölçüm zamanı, v: m/s, sigma: m/s. Dönüş: kabul edildi mi */
+  update(tMeas, v, sigma = 0.3) {
+    if (this.t == null || tMeas - this.t > 6) { this.reset(); this.x = [v, 0]; this.t = tMeas; this.n = 1; return true; }
+    const dt = tMeas - this.t;
+    if (dt <= 0) return false;
+    const [p00, p01] = this.P[0], p11 = this.P[1][1], q = this.q;
+    let P00 = p00 + 2 * dt * p01 + dt * dt * p11 + (q * dt ** 3) / 3;
+    let P01 = p01 + dt * p11 + (q * dt * dt) / 2;
+    let P11 = p11 + q * dt;
+    const xv = this.x[0] + this.x[1] * dt, xa = this.x[1];
+    const R = sigma * sigma, S = P00 + R, e = v - xv;
+    // kapı: 4 sigma dışı ya da >12 m/s² ivme ima eden ölçüm reddedilir. Üst üste ikinci
+    // reddedişte süzgecin kendisi yanılıyordur: son kabul edilen ölçümden yeniden başlar.
+    if (this.n >= 3 && (e * e > this.gate * S || Math.abs(e / dt) > 12)) {
+      if (this.rej < 1) {
+        this.rej++;
+        this.x = [xv, xa]; this.P = [[P00, P01], [P01, P11]]; this.t = tMeas;
+        return false;
+      }
+      const L = this.lastOk;
+      const a0 = L && tMeas - L[0] > 0.3 ? Math.max(-10, Math.min(8, (v - L[1]) / (tMeas - L[0]))) : 0;
+      this.x = [v, a0]; this.P = [[R, 0], [0, 4]]; this.t = tMeas; this.rej = 0; this.n = 3; this.lastOk = [tMeas, v];
+      return true;
+    }
+    this.rej = 0;
+    this.lastOk = [tMeas, v];
+    const ec = e;
+    const k0 = P00 / S, k1 = P01 / S;
+    this.x = [Math.max(0, xv + k0 * ec), Math.max(-12, Math.min(10, xa + k1 * ec))];
+    this.P = [[(1 - k0) * P00, (1 - k0) * P01], [(1 - k0) * P01, P11 - k1 * P01]];
+    this.t = tMeas; this.n++;
+    return true;
+  }
+  get a() { return this.n >= 2 ? this.x[1] : 0; }
+  get ok() { return this.n >= 3; }
+  speedAt(t) { return this.t == null ? 0 : Math.max(0, this.x[0] + this.x[1] * Math.min(2, t - this.t)); }
+}
+
+/**
  * Hepsi bir arada: uygulama ve test aynı yolu kullanır.
  *  motion(t, gyro rad/s, accG m/s², dt) · camSpeed(t, tMeas, v, bot) · gps(t, v, course)
  */
@@ -241,10 +314,17 @@ export class HandheldFusion {
     this.lastT = null;
     this.camT = -1e9; this.gpsT = -1e9; this.course = null;
     this.imuFwd = 0;
-    this.imuLat = 0;
     this.fh = [];               // [t, ileri ivme] 20 Hz blok ortalamaları
     this.hpVar = 1;             // ivmeölçerin kameraya göre hızlı değişim hatası (varyans)
     this.mh = [];               // [measT, kamera ivmesi, ivmeölçer pencere ortalaması]
+    this.gacc = new GpsAccel();
+    this.gfix = [];             // [ölçüm zamanı, Doppler hızı] son GPS ölçümleri
+    this.gRef = null;           // {t0, t1, a, imu}: son GPS aralığının ortalama ivmesi
+    this.gl = null;             // son tek GPS aralığı (ileri yön öğrenimi için)
+    this.gh = [];               // GPS ile sarsıntı ölçümü için önceki aralıklar
+    this.hfVar = 1;             // ivmeölçerin kendi hızlı titreşimi (varyans, kayan medyan)
+    this.hq = [];
+    this.hfK = 0.7; this.winMax = 0.5; this.wLo = 0.3; this.emaK = 0.6; this.emaLim = 3;
   }
 
   /**
@@ -279,14 +359,45 @@ export class HandheldFusion {
    * gelir. Sarsıntı büyüdükçe bu katkı küçülür, çok sarsıntıda sıfır olur.
    */
   accel(t, bot, lag) {
-    const aCam = bot.accel(t - lag);
-    if (aCam == null) return null;
+    const aCam = bot ? bot.accel(t - lag) : null;
+    if (aCam == null) return this.gpsAccel(t);
     if (!(this.fwd.confidence > 0.3) || t - (this.fh.length ? this.fh[this.fh.length - 1][0] : -1e9) > 0.3) return aCam;
     const now = this.fwdMean(t - 0.1, t), ref = this.fwdMean(bot.measT - bot.win, bot.measT);
     if (now == null || ref == null) return aCam;
     const w = this.deltaWeight;
     return aCam + w * Math.max(-5, Math.min(5, now - ref));
   }
+
+  /**
+   * Kamera yokken: son GPS aralığının ortalama ivmesi (Doppler hızlarının farkı; aynı
+   * aralıktaki ivmeölçer ortalamasıyla birebir hizalı) + ivmeölçerin o aralıktan bu yana
+   * değişimi. Sarsıntıya göre ağırlıklı; GPS yoksa ya da bayatsa GPS süzgecinin ivmesi.
+   */
+  gpsAccel(t) {
+    const g = this.gRef;
+    // ivmeölçer kullanılamıyorsa: GPS aralık eğimlerinin sınırlı üstel ortalaması
+    const base = this.gEma != null && t - this.gEmaT < 3 ? this.gEma : null;
+    if (!g || t - g.t1 > 2.6 || !(this.fwd.confidence > 0.3)) return base;
+    const lastImu = this.fh.length ? this.fh[this.fh.length - 1][0] : -1e9;
+    if (t - lastImu > 0.3) return base;
+    // sarsıntı varken "şimdi" ortalaması uzar (gürültü azalır, yine GPS'ten çok daha hızlı)
+    const win = this.nowWin;
+    const now = this.fwdMean(t - win, t);
+    if (now == null || g.imu == null) return base;
+    const w = this.gpsWeight;
+    const fused = g.a + w * Math.max(-6, Math.min(6, now - g.imu));
+    // el sakinse ivmeölçerli tahmin; sarsıntı büyüdükçe (ağırlık 0,55 → 0,3) GPS ortalamasına geçilir
+    const k = Math.max(0, Math.min(1, (w - this.wLo) / 0.25));
+    return base == null ? fused : base + k * (fused - base);
+  }
+
+  get gpsWeight() {
+    if (!(this.fwd.confidence > 0.3)) return 0;
+    const v = Math.max(this.gVar ?? 1, this.hfK * this.hfVar * (0.1 / this.nowWin));
+    return 1 / (1 + v / 0.25);
+  }
+
+  get nowWin() { return this.winMax > 0.1 ? 0.1 + (this.winMax - 0.1) * Math.min(1, this.hfVar / 0.5) : 0.1; }
 
   get deltaWeight() { return this.fwd.confidence > 0.3 ? 1 / (1 + this.hpVar / 0.2) : 0; }
 
@@ -304,21 +415,31 @@ export class HandheldFusion {
   motion(t, gyro, acc, dt) {
     const fd = this.fwd.dir();
     const ok = fd && this.fwd.confidence > 0.3;
-    this.ahrs.update(gyro, acc, dt, ok ? [fd[0] * this.kf.a, fd[1] * this.kf.a, 0] : null, this.kf.a);
+    // aracın bilinen ivmesi yalnız kamera varken anlık (GPS'ten gelen ~1 sn gecikmeli: eğime hata
+    // katar); kamera yokken yön takibi ani-ivme kapısıyla korunur
+    const camFresh = t - this.camT < 1;
+    this.ahrs.update(gyro, acc, dt, ok && camFresh ? [fd[0] * this.kf.a, fd[1] * this.kf.a, 0] : null, camFresh ? this.kf.a : 0);
     const le = this.ahrs.toEarth(acc);
     this.fwd.push(t, le[0], le[1]);
     this.advance(t);
     this.blk[0] += ok ? this.fwd.forward(le[0], le[1]) : 0; this.blk[1]++;
-    // yanal ivme (sağ +, G-metre için): ileri yöne dik yatay bileşen, alçak geçiren
-    if (ok && dt > 0) {
-      const lat = le[0] * fd[1] - le[1] * fd[0];
-      this.imuLat += (lat - this.imuLat) * (1 - Math.exp(-dt / 0.25));
-    }
     if (t - this.blkT >= 0.05) {
       if (ok && this.blk[1]) {
         this.imuFwd = this.blk[0] / this.blk[1];
-        this.fh.push([t, this.imuFwd]);
-        while (this.fh.length && t - this.fh[0][0] > 3) this.fh.shift();
+        this.fh.push([(t + this.blkT) / 2, this.imuFwd]);    // blok ortası: zaman hizası
+        while (this.fh.length && t - this.fh[0][0] > 4.5) this.fh.shift();
+        // ivmeölçerin kendi içinden titreşim ölçüsü: 0,1 sn ortalama ile 1 sn ortalama farkı
+        const m1 = this.fwdMean(t - 1, t), m01 = this.fwdMean(t - 0.1, t);
+        if (m1 != null && m01 != null) {
+          // gerçek fren/gaz anları da bu farkı büyütür ama seyrektir: son 6 sn'nin medyanı
+          // yalnız sürekli titreşimi (el sarsıntısı) ölçer
+          this.hq.push([t, (m01 - m1) ** 2]);
+          while (this.hq.length && t - this.hq[0][0] > 6) this.hq.shift();
+          if ((this.hqN = (this.hqN || 0) + 1) % 10 === 0) {
+            const a = this.hq.map((x) => x[1]).sort((x, y) => x - y);
+            this.hfVar = a[a.length >> 1];
+          }
+        }
       }
       this.blk = [0, 0]; this.blkT = t;
     }
@@ -337,9 +458,90 @@ export class HandheldFusion {
     }
   }
 
-  /** GPS hızı (m/s), rota (derece, kuzeyden) */
-  gps(t, v, course, acc = 10) {
+  /**
+   * Bozuk GPS ölçümü: ivmeölçer o aralıktaki hız değişimini bilir (son GPS ivmesi + o
+   * zamandan beri ivmeölçer değişimi). Telefon sakinken GPS bundan 2,5 m/s'den fazla saparsa
+   * ölçüm atılır; üst üste iki kez saparsa GPS haklı sayılır (ivmeölçer yanılıyor olabilir).
+   */
+  imuRejects(tMeas, v) {
+    const p = this.gfix.length ? this.gfix[this.gfix.length - 1] : null, g = this.gRef;
+    // yalnız sakin tutuşta (ivmeölçer güvenilir) ve referans son kabul edilen ölçümse yargılar:
+    // sarsıntıda ya da bayat referansla doğru ölçümleri atıp kendini kilitlerdi
+    if (!p || !g || g.imu == null || !(this.fwd.confidence > 0.5) || this.hfK * this.hfVar * (0.1 / this.nowWin) > 0.6 || Math.abs(p[0] - g.t1) > 0.05) { this.gRejN = 0; return false; }
+    const dt = tMeas - p[0];
+    if (dt <= 0.3 || dt > 2.5) return false;
+    const m = this.fwdMean(p[0], tMeas);
+    if (m == null) return false;
+    const aPred = g.a + (m - g.imu);
+    const err = Math.abs(v - (p[1] + aPred * dt));
+    // aralık ortalaması el titremesini büyük ölçüde süzer; kalan belirsizlik eşiğe eklenir
+    if (err > 2.5 + 0.8 * dt + 0.6 * Math.sqrt(this.hfVar) * dt && (this.gRejN || 0) < 2) { this.gRejN = (this.gRejN || 0) + 1; this.rejected = (this.rejected || 0) + 1; return true; }
+    this.gRejN = 0;
+    return false;
+  }
+
+  /**
+   * GPS hızı (m/s), rota (derece, kuzeyden). doppler: hız alıcının Doppler ölçümü mü (konum
+   * farkından türetilen hız çok gürültülü: ivme için kullanılmaz). tMeas: ölçüm zamanı.
+   */
+  gps(t, v, course, acc = 10, doppler = true, tMeas = t - 0.3) {
     this.advance(t);
+    const sig = Math.max(0.15, Math.min(1.5, acc / 25));
+    if (doppler && acc < 30 && !this.imuRejects(tMeas, v) && this.gacc.update(tMeas, v, sig)) {   // bozuk ölçüm ivmeye girmez
+      const prev = this.gfix.length ? this.gfix[this.gfix.length - 1] : null;
+      this.gfix.push([tMeas, v]);
+      if (this.gfix.length > 5) this.gfix.shift();
+      // iki aralık (≈2 sn) ortalaması: gürültü yarıya iner, ivmeölçer farkı yine birebir hizalı
+      const old = this.gfix.length >= 3 ? this.gfix[this.gfix.length - 3] : prev;
+      if (old && tMeas - old[0] > 0.6 && tMeas - old[0] < 4.5) {
+        let a = (v - old[1]) / (tMeas - old[0]);
+        // çok sarsıntıda ivmeölçer bozuk GPS'i ayıklayamaz: üç ölçümün ikili eğimlerinin medyanı
+        // (Theil-Sen) kullanılır, ortadaki tek bozuk ölçüm etkisiz kalır
+        if (this.gpsWeight < 0.5 && prev && prev !== old) {
+          const s1 = (prev[1] - old[1]) / (prev[0] - old[0]), s2 = (v - prev[1]) / (tMeas - prev[0]);
+          a = [a, s1, s2].sort((x, y) => x - y)[1];
+        }
+        if (Math.abs(a) < 12) {
+          const camFresh = t - this.camT < 1;
+          // ileri yön: ardışık tek aralıkların farkıyla (eğim hatasından bağımsız)
+          if (!camFresh && prev && this.gl && tMeas - prev[0] > 0.6 && tMeas - prev[0] < 2.5) {
+            const a1 = (v - prev[1]) / (tMeas - prev[0]);
+            const L = this.gl;
+            if (L.t1 === prev[0] && Math.abs(a1) < 12) this.fwd.refPair(L.t0, L.t1, prev[0], tMeas, L.a, a1);
+          }
+          if (prev && tMeas - prev[0] > 0.6 && tMeas - prev[0] < 3.5) {
+            const a1 = Math.max(-8, Math.min(8, (v - prev[1]) / (tMeas - prev[0])));
+            // tek adımda en çok ±3 m/s² oynar: tek bozuk ölçüm (git-gel sıçrama) sahte fren üretmez
+            // aynı yönde ikinci büyük sapma gerçektir (gazdan frene geçiş): sınırsız izlenir
+            const L = this.emaLim, d = this.gEma == null ? 0 : a1 - this.gEma;
+            const big = Math.abs(d) > L ? Math.sign(d) : 0;
+            const dl = big && big === this.gBig && Math.abs(a1 - this.gA1) < L ? d : Math.max(-L, Math.min(L, d));
+            this.gBig = big; this.gA1 = a1;
+            this.gEma = this.gEma == null ? a1 : this.gEma + dl * this.emaK; this.gEmaT = t;
+          }
+          if (prev && tMeas - prev[0] > 0.6 && tMeas - prev[0] < 2.5) this.gl = { t0: prev[0], t1: tMeas, a: (v - prev[1]) / (tMeas - prev[0]) };
+          const imu = this.fwdMean(old[0], tMeas);
+          this.gRef = { t0: old[0], t1: tMeas, a, imu };
+          // kamera yoksa aracın ivmesi süzgece GPS'ten (yerçekimi yönü ivmeyle karışmasın diye)
+          if (!camFresh && this.gacc.ok) this.kf.accel(this.gacc.a, 0.6 ** 2);
+          // sarsıntı: ardışık GPS aralıklarında ivmeölçer değişimi ile GPS değişimi farkı
+          if (imu != null && this.fwd.confidence > 0.3) {
+            const o = this.gh.length ? this.gh[this.gh.length - 1] : null;
+            if (o && tMeas - o[0] > 0.6) {
+              const dd = (imu - o[2]) - (a - o[1]);
+              const dtq = tMeas - old[0];
+              const nf = (4 * sig * sig) / (dtq * dtq);       // GPS'in kendi gürültüsü
+              const e2 = Math.max(0, Math.min(dd * dd, 6 * (this.gVar ?? 1) + 0.5) - nf);
+              const gv = this.gVar ?? 1;
+              this.gVar = gv + (e2 - gv) * (e2 > gv ? 0.4 : 0.25);
+              this.dd = dd;
+            }
+            this.gh.push([tMeas, a, imu]);
+            if (this.gh.length > 3) this.gh.shift();
+          }
+        }
+      }
+    }
     if (course != null && v > 3 && this.course != null) {
       let d = ((course - this.course) * Math.PI) / 180;
       d = Math.atan2(Math.sin(d), Math.cos(d));

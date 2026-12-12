@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <title>T10X V8 sanal egzoz</title>
-<meta name="claude:search" content="A phone web app that plays a synthesized engine sound for an electric SUV: six selectable engines (V8, V10, V12, flat-six, twin-rotor rotary and an afterburning jet with a sonic boom), driven by the phone's motion sensors, GPS and the camera reading the car's own passenger-screen dials. Three pages: car-style speed and power dials, a live 3D animated engine with a tachometer, and a performance page with a G-meter and 0-100 / quarter-mile timers. Engine picker, tabbed settings, a hands-free camera that finds the car screen by itself with a small on-device digit-recognition network.">
+<meta name="claude:search" content="A phone web app that plays a synthesized engine sound for an electric SUV: six selectable engines (V8, V10, V12, flat-six, twin-rotor rotary and an afterburning jet with a sonic boom), driven by the phone's motion sensors, GPS and the camera reading the car's own passenger-screen dials. Two pages: car-style speed and power dials, and a live 3D animated engine. Engine picker, one short settings sheet, a hands-free camera that finds the car screen by itself with a small on-device digit-recognition network.">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -16,7 +16,7 @@
 /*
 VOICE: aracın ön yolcu ekranındaki kadran uygulaması; sakin, net, gece sürüşüne uygun.
 IDEA: tek ekran, kaydırma yok; iki küçük yuvarlak dijital kadran her şeyi söyler.
-PICTURE: hız kadranı (dış halkada devir) ve G-metre (halkalar + top).
+PICTURE: Togg'unkiyle aynı iki kadran; ikinci sayfada çalışan 3D motor. Her bilgi tek yerde.
 COLOUR and TYPE: siyaha yakın grafit, buz beyazı rakam, turkuaz vurgu, kırmızı yalnız kesici ve motor düğmesi; Saira Semi Condensed.
 LAYOUT: üst şerit (marka, durum, ayar), ortada kadranlar, altta ince güç barı ve kontroller.
 */
@@ -85,8 +85,11 @@ input[type=range]{width:100%;accent-color:var(--teal);height:36px;margin:0}
 dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 14px;margin:0;font-size:13px}
 dt{color:var(--mute)}dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
 .small{font-size:12px;color:var(--mute);margin:0}
-#relearn,#calOpen,#camReset{min-height:44px}
+#relearn,#camReset{min-height:44px}
 .icon[aria-pressed=true]{color:var(--teal);border-color:var(--teal)}
+.icon.lock{color:#3ddc84;border-color:#3ddc84}
+#engBtn{min-height:44px;padding:4px 12px;border-radius:12px;font-weight:800;font-size:17px;letter-spacing:.04em;color:var(--teal);display:flex;align-items:center;gap:6px;flex:none}
+#engBtn::after{content:"";width:7px;height:7px;border-right:2px solid var(--mute);border-bottom:2px solid var(--mute);transform:translateY(-2px) rotate(45deg)}
 .dials{position:relative}
 .thumb{position:absolute;left:0;top:0;width:88px;height:50px;min-height:0;padding:0;border-radius:10px;overflow:hidden;border:2px solid var(--amber);background:#000;z-index:2}
 .thumb.lock{border-color:#3ddc84}
@@ -103,27 +106,11 @@ dt{color:var(--mute)}dd{margin:0;text-align:right;font-variant-numeric:tabular-n
 #pgTogg{flex-direction:column}
 #pgTogg .dials{flex:1}
 #pgMotor{display:none;gap:10px;align-items:stretch}
-#pgMotor.on{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}
+#pgMotor.on{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
 .eng3d{position:relative;min-height:0;border-radius:16px;background:radial-gradient(ellipse at 50% 40%,#1b1816,#0b0a0a 70%);overflow:hidden;border:1px solid var(--line)}
 .eng3d canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
-.eng3d .tag{position:absolute;left:10px;top:8px;font-size:13px;color:var(--mute);pointer-events:none}
-.eng3d .tag b{display:block;color:var(--ink);font-size:16px}
 .eng3d .mach{position:absolute;inset:0;display:grid;place-items:center;font-size:44px;font-weight:800;letter-spacing:.1em;color:#cfefff;text-shadow:0 0 18px #38d6c8;opacity:0;transition:opacity .3s;pointer-events:none}
 .eng3d .mach.on{opacity:1}
-.eng3d .tak{position:absolute;right:6px;bottom:6px;width:min(42%,190px);aspect-ratio:1}
-.eng3d .tak canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:auto;cursor:default}
-.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
-.stat{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:6px 8px;display:grid;gap:0}
-.stat span{font-size:11px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.stat b{font-size:18px;font-variant-numeric:tabular-nums;white-space:nowrap}
-#pgPerf.on{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;align-content:start;overflow:auto}
-.gbox{position:relative;aspect-ratio:1;max-height:100%;min-height:0}
-.gbox canvas{position:absolute;inset:0;width:100%;height:100%}
-.ptable{display:grid;grid-template-columns:auto auto auto;gap:4px 10px;font-size:14px;align-content:start}
-.ptable span{color:var(--mute)}.ptable b{text-align:right;font-variant-numeric:tabular-nums}.ptable i{font-style:normal;text-align:right;color:var(--teal);font-variant-numeric:tabular-nums}
-.ptable .h{color:var(--mute);font-size:12px}
-.ptable .h:nth-child(3n){text-align:right}
-#perfReset{grid-column:1 / -1;min-height:40px}
 /* motor seçici */
 .engList{display:grid;gap:8px}
 .engCard{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 12px;align-items:center;text-align:left;padding:10px 12px;min-height:64px}
@@ -133,13 +120,11 @@ dt{color:var(--mute)}dd{margin:0;text-align:right;font-variant-numeric:tabular-n
 .engCard .rl{font-size:12px;color:var(--mute);font-weight:400}
 .engCard[aria-pressed=true]{border-color:var(--teal);background:var(--panel2)}
 .engCard.jet .short{color:var(--amber)}
-/* ayar sekmeleri */
-.stabs{display:flex;gap:4px;border-bottom:1px solid var(--line);padding-bottom:8px;overflow-x:auto}
-.stabs button{min-height:36px;padding:4px 12px;font-size:14px;border-radius:10px;color:var(--mute)}
-.stabs button[aria-selected=true]{color:var(--teal);border-color:var(--teal)}
-.spane{display:none;gap:12px}
-.spane.on{display:grid}
-select{font:inherit;color:var(--ink);background:var(--panel2);border:1px solid var(--line);border-radius:10px;min-height:40px;padding:4px 8px}
+details{border-top:1px solid var(--line);padding-top:10px}
+summary{cursor:pointer;color:var(--mute);font-size:14px;min-height:36px;display:flex;align-items:center}
+details[open] summary{color:var(--ink)}
+details .bot{border-top:0;padding-top:6px}
+h3.sec{margin:0;font-size:13px;font-weight:600;color:var(--mute);letter-spacing:.06em;text-transform:uppercase}
 /* canlı kamera görünümü (fotoğraf yok, yalnız izleme) */
 .live{position:fixed;inset:0;z-index:20;background:#000;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:8px;
   padding:calc(env(safe-area-inset-top) + 8px) calc(env(safe-area-inset-right) + 10px) calc(env(safe-area-inset-bottom) + 10px) calc(env(safe-area-inset-left) + 10px)}
@@ -154,8 +139,7 @@ select{font:inherit;color:var(--ink);background:var(--panel2);border:1px solid v
 .liveBar{display:flex;gap:8px;align-items:center}
 .liveBar span{flex:1;font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .liveBar button{flex:none;min-height:44px}
-@media (max-width:420px){.brand{display:none}.chips{justify-content:flex-start}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media (max-width:560px){#pgPerf.on{grid-template-columns:minmax(0,1fr)}.gbox{max-height:44vh;justify-self:center;width:min(100%,44vh)}}
+@media (max-width:380px){.brand{display:none}}
 
 @media (orientation:landscape) and (max-height:520px){
   .app{grid-template-columns:minmax(0,1fr) minmax(220px,34%);grid-template-rows:auto auto minmax(0,1fr);column-gap:14px}
@@ -163,8 +147,6 @@ select{font:inherit;color:var(--ink);background:var(--panel2);border:1px solid v
   .tabs{grid-column:1}
   .pages{grid-column:1;grid-row:3}
   footer{grid-column:2;grid-row:2 / 4}
-  #pgMotor.on{grid-template-columns:minmax(0,1fr) minmax(0,40%);grid-template-rows:minmax(0,1fr)}
-  .stats{grid-template-columns:repeat(2,minmax(0,1fr));align-content:start}
   footer{align-content:end}
   .controls{grid-template-columns:minmax(0,1fr)}
   #msg{white-space:normal}
@@ -175,16 +157,12 @@ select{font:inherit;color:var(--ink);background:var(--panel2);border:1px solid v
 <body>
 <div class="app">
   <header>
-    <div class="brand">T10X <span id="brandEng">V8</span></div>
+    <div class="brand">T10X</div>
+    <button id="engBtn" type="button" aria-label="Motor seç">V8</button>
     <div class="chips" aria-live="polite">
       <span class="chip" id="cGps">GPS</span>
-      <span class="chip" id="cImu">IMU</span>
-      <span class="chip" id="cBot">BOT</span>
-      <span class="chip" id="cCam">CAM</span>
+      <span class="chip" id="cImu">Sensör</span>
     </div>
-    <button class="icon" id="engBtn" type="button" aria-label="Motor seç">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 8h7l2 2h3v3h2v-2h1v6h-1v-2h-2v3h-3l-2 2H8l-2-2H4v-3H2v-4h2V9h3z"/><path d="M9 5h5M11.5 5v3"/></svg>
-    </button>
     <button class="icon" id="camBtn" type="button" aria-label="Kamerayla Togg ekranını oku" aria-pressed="false">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a2 2 0 0 1 2-2h2l1.5-2h7L17 6h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.5" r="3.5"/></svg>
     </button>
@@ -196,7 +174,6 @@ select{font:inherit;color:var(--ink);background:var(--panel2);border:1px solid v
   <nav class="tabs" role="tablist" aria-label="Sayfalar">
     <button role="tab" id="tTogg" aria-selected="true" aria-controls="pgTogg" type="button">Togg</button>
     <button role="tab" id="tMotor" aria-selected="false" aria-controls="pgMotor" type="button">Motor 3D</button>
-    <button role="tab" id="tPerf" aria-selected="false" aria-controls="pgPerf" type="button">Performans</button>
   </nav>
 
   <main class="pages" id="pages">
@@ -210,35 +187,7 @@ select{font:inherit;color:var(--ink);background:var(--panel2);border:1px solid v
     <section class="page" id="pgMotor" role="tabpanel" aria-labelledby="tMotor">
       <div class="eng3d">
         <canvas id="engCv" aria-label="Seçili motorun canlı 3D modeli; parmakla çevir"></canvas>
-        <div class="tag"><b id="engName">V8</b><span id="engDesc"></span></div>
         <div class="mach" id="mach">MACH 1</div>
-        <div class="tak"><canvas id="takDial" role="img" aria-label="Devir saati"></canvas></div>
-      </div>
-      <div class="stats">
-        <div class="stat"><span>Devir</span><b id="sRpm">0</b></div>
-        <div class="stat"><span>Gaz</span><b id="sLoad">%0</b></div>
-        <div class="stat"><span>Güç</span><b id="sKw">0 kW</b></div>
-        <div class="stat"><span>Tork</span><b id="sNm">0 Nm</b></div>
-        <div class="stat"><span>İvme</span><b id="sAcc">0,0 m/s²</b></div>
-        <div class="stat"><span>Hız</span><b id="sKmh">0 km/s</b></div>
-        <div class="stat"><span>Ateşleme</span><b id="sFire">-</b></div>
-        <div class="stat"><span>Kaynak</span><b id="sSrc">-</b></div>
-      </div>
-    </section>
-    <section class="page" id="pgPerf" role="tabpanel" aria-labelledby="tPerf">
-      <div class="gbox"><canvas id="gDial" role="img" aria-label="G-metre"></canvas></div>
-      <div class="ptable" aria-label="Ölçümler">
-        <span class="h">Ölçüm</span><span class="h">Son</span><span class="h">En iyi</span>
-        <span>0-100 km/s</span><b id="p0100">-</b><i id="b0100">-</i>
-        <span>80-120 km/s</span><b id="p80120">-</b><i id="b80120">-</i>
-        <span>402 m</span><b id="pQ">-</b><i id="bQ">-</i>
-        <span>100-0 fren</span><b id="pBrk">-</b><i id="bBrk">-</i>
-        <span>Azami hız</span><b id="pVmax">-</b><i id="bVmax">-</i>
-        <span>En çok gaz</span><b id="pGa">-</b><i></i>
-        <span>En çok fren</span><b id="pGb">-</b><i></i>
-        <span>En çok yanal</span><b id="pGl">-</b><i></i>
-        <span>Yol</span><b id="pDist">-</b><i></i>
-        <button id="perfReset" type="button">Ölçümleri sıfırla</button>
       </div>
     </section>
   </main>
@@ -264,66 +213,43 @@ select{font:inherit;color:var(--ink);background:var(--panel2);border:1px solid v
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </header>
-    <div class="stabs" role="tablist" aria-label="Ayar bölümleri">
-      <button role="tab" type="button" data-pane="sSes" aria-selected="true">Ses</button>
-      <button role="tab" type="button" data-pane="sKam" aria-selected="false">Kamera</button>
-      <button role="tab" type="button" data-pane="sSen" aria-selected="false">Sensörler</button>
-      <button role="tab" type="button" data-pane="sArac" aria-selected="false">Araç</button>
-    </div>
-    <div class="spane on" id="sSes">
-    <label class="set">Motor <select id="engSel" aria-label="Motor"></select><output></output></label>
+    <h3 class="sec">Ses</h3>
     <label class="set">Ses <input id="vol" type="range" min="0" max="100" value="80"><output id="volOut">80</output></label>
     <label class="set">Patlama <input id="pops" type="range" min="0" max="100" value="85"><output id="popsOut">85</output></label>
-    <p class="hint">Gaz kesince gerçek ralli anti-lag ve egzoz patlaması kayıtları çalar (0 = kapalı). Jette patlama yok, ard yakıcı ve ses duvarı var.</p>
-    </div>
-    <div class="spane" id="sArac">
+    <p class="hint">Gaz kesince egzoz patlaması (0 = kapalı). Jette ard yakıcı ve ses duvarı var.</p>
+    <h3 class="sec">Araç</h3>
     <label class="set">Gösterge farkı <input id="kAdj" type="range" min="0" max="80" step="5" value="0"><output id="kOut">+0 %</output></label>
-    <p class="hint">Sabit hızda araç göstergesiyle telefondaki hız aynı olana kadar artır; 185 km/s kesicisi de buna uyar.</p>
-    <p class="small">Togg T10X V2 RWD · 160 kW · 350 Nm · 0-100 km/s 7,7 sn · 185 km/s. Sanal motor vitessiz, hız tek uzun vitese bağlı; jet hızdan bağımsız, gaza türbin gecikmesiyle gelir.</p>
-    </div>
-    <div class="spane" id="sKam">
-    <section class="bot" aria-label="Togg ekranı okuma">
-      <h3>Togg ekranı (kamera) <output id="cState">kapalı</output></h3>
-      <p class="small">Kamerayı aç ve telefonu Togg ekranına tut: ayar ya da fotoğraf yok. Bot hız rakamını kendisi bulur (dik, yatay, ters; koyu ya da açık tema), sağdaki GÜÇ/ŞARJ halkasının yerini doğruladığı karelerden öğrenir. Rakamları yerel bir yapay zekâ ağı ve öğrenilen Togg yazı tipi birlikte okur; emin olmadığı kareyi atlar, yanlış hız vermez.</p>
-      <dl>
-        <dt>Okunan hız</dt><dd id="cSpd">-</dd>
-        <dt>Togg yazı tipi</dt><dd id="cFont">-</dd>
-        <dt>Ekran yerleşimi</dt><dd id="cRef">-</dd>
-        <dt>Gösterge farkı</dt><dd id="cK">-</dd>
-        <dt>Güç halkası</dt><dd id="cPow">-</dd>
-        <dt>Halka tam ölçeği</dt><dd id="cArc">-</dd>
-        <dt>İvme botu</dt><dd id="cAcc">-</dd>
-        <dt>İşlem süresi</dt><dd id="cMs">-</dd>
-      </dl>
-      <button id="calOpen" type="button">Canlı kamera görünümü</button>
-      <button id="camReset" type="button">Kamera öğrenimini sıfırla</button>
-    </section>
-    </div>
-    <div class="spane" id="sSen">
-    <section class="bot" aria-label="Elde tutma füzyonu">
-      <h3>Kamera + GPS + ivmeölçer <output id="hState">-</output></h3>
-      <p class="small">Telefon elde, kamera Togg ekranına tutulurken üçü birlikte çalışır. Jiroskop telefonun dünyaya göre yönünü izler; aracın ileri yönü Togg hızının değişimiyle öğrenilir. İvmeölçer yalnız son anlık değişimi (frene basış) ekler; el sarsıntısı büyüdükçe katkısı kendiliğinden azalır, çok sarsıntıda devreden çıkar.</p>
-      <dl>
-        <dt>İleri yön</dt><dd id="hDir">-</dd>
-        <dt>Sarsıntı</dt><dd id="hShake">-</dd>
-        <dt>İvmeölçer katkısı</dt><dd id="hW">-</dd>
-        <dt>Sonuç ivme</dt><dd id="hAcc">-</dd>
-      </dl>
-    </section>
-    <section class="bot" aria-label="Kalibrasyon botu">
-      <h3>Kalibrasyon botu <output id="bPct">%0</output></h3>
-      <div class="bar"><i id="bBar"></i></div>
-      <p class="small">GPS hızından gerçek ivmeyi hesaplar, telefonun sensörünü sürüş boyunca buna göre düzeltir.</p>
-      <dl>
-        <dt>İleri eksen</dt><dd id="bAxis">-</dd>
-        <dt>Sensör ölçeği / sapma</dt><dd id="bScale">-</dd>
-        <dt>Sağ/sol yönü</dt><dd id="bLat">-</dd>
-        <dt>Titreşim → tepki</dt><dd id="bVib">-</dd>
-        <dt>Tahmin hatası</dt><dd id="bErr">-</dd>
-      </dl>
-      <button id="relearn" type="button">Telefonu yerleştirdim, yeniden öğren</button>
-    </section>
-    </div>
+    <p class="hint">Kamera açıkken sabit hızda kendisi öğrenir. Kamerasız: araç göstergesiyle aynı olana kadar artır.</p>
+    <h3 class="sec">Öğrenilenler</h3>
+    <button id="camReset" type="button">Kamera öğrenimini sıfırla</button>
+    <button id="relearn" type="button">Telefonu yerleştirdim, sensörleri yeniden öğren</button>
+    <details>
+      <summary>Teknik ayrıntılar</summary>
+      <section class="bot" aria-label="Kamera">
+        <h3>Kamera <output id="cState">kapalı</output></h3>
+        <dl>
+          <dt>Togg yazı tipi</dt><dd id="cFont">-</dd>
+          <dt>Ekran yerleşimi</dt><dd id="cRef">-</dd>
+          <dt>Güç halkası</dt><dd id="cPow">-</dd>
+          <dt>Halka tam ölçeği</dt><dd id="cArc">-</dd>
+          <dt>İşlem süresi</dt><dd id="cMs">-</dd>
+        </dl>
+      </section>
+      <section class="bot" aria-label="Sensörler">
+        <h3>İvme <output id="hAcc">-</output></h3>
+        <dl>
+          <dt>Elde: ileri yön</dt><dd id="hDir">-</dd>
+          <dt>Elde: sarsıntı</dt><dd id="hShake">-</dd>
+          <dt>Elde: ivmeölçer katkısı</dt><dd id="hW">-</dd>
+          <dt>Tutucu: kalibrasyon</dt><dd id="bPct">-</dd>
+          <dt>Tutucu: ileri eksen</dt><dd id="bAxis">-</dd>
+          <dt>Tutucu: ölçek / sapma</dt><dd id="bScale">-</dd>
+          <dt>Tutucu: tahmin hatası</dt><dd id="bErr">-</dd>
+          <dt>GPS ivmesi</dt><dd id="gAcc">-</dd>
+        </dl>
+      </section>
+      <p class="small">Togg T10X V2 RWD · 160 kW · 350 Nm · 0-100 km/s 7,7 sn · 185 km/s. Kamera Togg ekranındaki hızı ve GÜÇ/ŞARJ halkasını okur; telefon elde ya da tutucuda olabilir. Kamera yokken ivme GPS hızından ve ivmeölçerden gelir; el sarsıntısı büyüdükçe ivmeölçerin payı kendiliğinden azalır.</p>
+    </details>
   </div>
 </dialog>
 
@@ -350,8 +276,6 @@ select{font:inherit;color:var(--ink);background:var(--panel2);border:1px solid v
   <div class="liveView" id="liveView"><canvas id="liveCv" aria-label="Kamera görüntüsü ve algılama"></canvas></div>
   <div class="liveBar">
     <span id="liveRead"></span>
-    <button id="liveReset" type="button">Öğrenimi sıfırla</button>
-    <button id="liveOff" type="button">Kamerayı kapat</button>
   </div>
 </div>
 

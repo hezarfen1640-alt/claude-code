@@ -129,7 +129,8 @@ export class SpeedFusion {
     this.lastMeas = -1e9;
   }
 
-  predict(aMeas, dt, t) {
+  /** sa: ivme kaynağının belirsizliği (m/s²); GPS'ten türetilen ivme gecikmeli olduğu için büyük */
+  predict(aMeas, dt, t, sa = 0.6) {
     if (dt <= 0 || dt > 0.5) {
       this.t = t;
       return;
@@ -138,7 +139,7 @@ export class SpeedFusion {
     this.v += (aMeas - this.b) * dt;
     if (this.v < 0) this.v = 0;
     const [[p00, p01], [, p11]] = this.P;
-    const qa = 0.6 * 0.6 * dt; // ivme gürültüsü
+    const qa = sa * sa * dt; // ivme gürültüsü
     const qb = 0.03 * 0.03 * dt; // sapma kayması
     // F = [[1, -dt],[0,1]]
     const n00 = p00 - 2 * dt * p01 + dt * dt * p11 + qa;
@@ -166,8 +167,9 @@ export class SpeedFusion {
     const R = sigma * sigma;
     const [[p00, p01], [, p11]] = this.P;
     const S = p00 + R;
-    // Aykırı değer kapısı (kamera yanlış okuması vb.)
-    if (y * y > 25 * S && this.t - this.lastMeas < 3) return false;
+    // Aykırı değer kapısı (kamera yanlış okuması vb.). Kısa süreli: 1,2 sn'den uzun süren
+    // "aykırılık" gerçektir (sert fren), tahmin yanılıyordur
+    if (y * y > 25 * S && this.t - this.lastMeas < 1.2) return false;
     const k0 = p00 / S;
     const k1 = p01 / S;
     this.v += k0 * y;

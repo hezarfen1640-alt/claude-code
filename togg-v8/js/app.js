@@ -2,13 +2,12 @@ import { SPEC, estimateLoad, simulateAccel, VirtualEngine, maxTractiveForce, res
 import { SpeedFusion, AxisLearner, GradeEstimator, haversine } from './fusion.js';
 import { EngineAudio } from './audio.js';
 import { CalibrationBot, ArcScale, AccelBot } from './bot.js';
-import { HizKadrani, GucKadrani, Takometre, GMetre } from './gauges.js';
+import { HizKadrani, GucKadrani } from './gauges.js';
 import { ScreenCam } from './screencam.js';
 import { LiveView } from './camui.js';
-import { ENGINES, engineById, firingHz } from './engines.js';
+import { ENGINES, engineById } from './engines.js';
 import { Engine3D } from './engine3d.js';
 import { HandheldFusion } from './handheld.js';
-import { PerfMeter } from './perf.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
@@ -20,7 +19,6 @@ let prof = engineById((() => { try { return localStorage.getItem('togg-v8-engine
 const engine = new VirtualEngine(prof);
 // elde tutulan telefon: kamera (Togg hızı) + GPS + ivmeölçer/jiroskop aynı anda (handheld.js)
 const hf = new HandheldFusion();
-const perf = new PerfMeter();
 const fusion = new SpeedFusion();
 const axis = new AxisLearner();
 const grade = new GradeEstimator();
@@ -39,12 +37,11 @@ const S = {
   mode: 'drive',          // 'drive' | 'garage'
   imuT: -1e9,             // son ivmeölçer olayı
   aF: 0,                  // süzülmüş, bot düzeltmeli ileri ivme
-  aL: 0,                  // süzülmüş yanal ivme (sağ +)
   gLP: null,              // acceleration yoksa yerçekimi alçak geçiren
   lastMotion: 0,
   still: [],              // durağanlık için |a| geçmişi
   gps: null,              // {t, v, acc}
-  aGps: 0,
+  aGps: 0,                // GPS hız farkından ivme (yalnız Doppler hızı yoksa)
   lastPos: null,
   k: 1,                   // gösterge / gerçek hız oranı (ayardan)
   aPrev: 0,
@@ -65,9 +62,7 @@ const S = {
   powShown: 0,            // kadrandaki güç kesri (+ GÜÇ, − ŞARJ)
   // kamera (Togg ekranı)
   cam: { spdT: -1e9, spd: null, powT: -1e9, pow: 0, reg: 0, bat: null, acc: 0, accT: -1e9, kN: 0, kCam: null, learned: 0 },
-  src: '-',               // ivme kaynağı (Motor sayfası)
-  aLat: 0,                // G-metre yanal ivme
-  yawRate: 0,             // GPS rotasından dönüş hızı (rad/s)
+  src: '-',               // ivme kaynağı (ayarlar > teknik ayrıntılar)
   abT: 0,                 // ard yakıcı süresi (ses duvarı için)
   machT: -1e9,
   page: 'pgTogg',
@@ -86,8 +81,6 @@ S.k = stored('togg-v8-k', 1, 1.1) ?? S.k;
 
 const spdDial = new HizKadrani($('spdDial'), { max: SPEC.topSpeedKmh });
 const powDial = new GucKadrani($('powDial'));
-const tak = new Takometre($('takDial'));
-const gMeter = new GMetre($('gDial'));
 const e3d = new Engine3D($('engCv'));
 
 let msgTimer = 0;
@@ -164,7 +157,6 @@ function onMotion(e) {
   // titreşime göre ayarlanan alçak geçiren (bot.tune)
   const kf = dt > 0 ? 1 - Math.exp(-dt / bot.tune.tau) : 1;
   S.aF += (af - S.aF) * kf;
-  S.aL += (bot.lat(rawL) - S.aL) * (dt > 0 ? 1 - Math.exp(-dt / 0.12) : 1);
   // ivme değişim hızı: gaza basma / bırakma anını süzgeç gecikmesinden önce yakalar
   if (dt > 0 && dt < 0.2) {
     const j = clamp((S.aF - S.aPrev) / dt, -40, 40);
@@ -203,13 +195,11 @@ function onPos(p) {
     if ((v == null || Number.isNaN(v)) && dtp > 0.3) v = d / dtp;
     grade.push(d, c.altitude, c.altitudeAccuracy);
   }
-  // rota değişiminden dönüş hızı (G-metrenin yanal ivmesi, ivmeölçer yoksa)
-  const hd = c.heading;
-  if (hd != null && !Number.isNaN(hd) && S.lastPos && S.lastPos.hd != null && v > 3 && t - S.lastPos.t > 0.2) {
-    let d = ((hd - S.lastPos.hd + 540) % 360) - 180;
-    S.yawRate += (clamp((d * Math.PI) / 180 / (t - S.lastPos.t), -1.5, 1.5) - S.yawRate) * 0.5;
-  } else if (!(v > 3)) S.yawRate *= 0.5;
-  S.lastPos = { lat: c.latitude, lon: c.longitude, t, hd: hd != null && !Number.isNaN(hd) ? hd : null };
+  // Doppler hızı (alıcının kendi ölçümü) konum farkından türetilenden çok daha kesin:
+  // ivme yalnız ondan hesaplanır
+  const doppler = c.speed != null && !Number.isNaN(c.speed) && c.speed >= 0;
+  const hd = c.heading != null && !Number.isNaN(c.heading) ? c.heading : null;
+  S.lastPos = { lat: c.latitude, lon: c.longitude, t };
   if (v == null || Number.isNaN(v) || v < 0) return;
   const tMeas = t - 0.25; // alıcı hız gecikmesi
   if (S.gps && t - S.gps.t > 0.2) {
@@ -223,7 +213,8 @@ function onPos(p) {
     axis.addGps(tMeas, v);
     // bot ancak ileri eksen kabaca belliyken öğrenir
     if (axis.confidence > 0.4) bot.gps(tMeas, v, c.heading);
-    hf.gps(now(), v, hd != null && !Number.isNaN(hd) ? hd : null, c.accuracy);
+    // GPS ivmesi (Kalman, bozuk ölçüm kapısı) + elde ivmeölçer füzyonu için referans
+    hf.gps(now(), v, hd, c.accuracy, doppler, tMeas);
   }
   chip('cGps', `GPS ±${Math.round(c.accuracy)}`, 'ok');
 }
@@ -240,7 +231,7 @@ const cam = new ScreenCam({
     const C = S.cam;
     C.spd = D; C.spdT = now();
     const g = S.gps && now() - S.gps.t < 1.5 && S.gps.acc < 20 ? S.gps : null;
-    const steady = Math.abs(S.aGps) < 0.35;
+    const steady = Math.abs(gpsAccel(now()) ?? 9) < 0.35;
     // gösterge farkı: Togg'un gösterdiği hız / GPS hızı (sabit hızda)
     if (g && steady && g.v > 8) {
       const ratio = D / (g.v * 3.6);
@@ -286,12 +277,11 @@ const cam = new ScreenCam({
     accelBot.ring(tMeas, powDeg > 1 ? powDeg : regDeg > 1 ? -regDeg : 0);
   },
   onStatus(st, info) {
-    thumb.classList.toggle('lock', !!(info && info.locked));
-    if (st === 'off') { chip('cCam', 'CAM'); return; }
-    // yeşil: hız ve güç halkası okunuyor; sarı: halka okunamıyor (gaz/fren yalnız hızdan)
-    if (info && info.speed != null) chip('cCam', `CAM ${info.speed}`, info.power ? 'ok' : 'warn');
-    else if (info && info.power) chip('cCam', 'CAM', 'ok');
-    else chip('cCam', 'CAM ?', 'warn');
+    // kamera düğmesi ve vizör yeşil: Togg ekranına kilitli
+    const lk = !!(info && info.locked) && st !== 'off';
+    thumb.classList.toggle('lock', lk);
+    camBtn.classList.toggle('lock', lk);
+    if (st === 'off') return;
     S.cam.noRing = info && info.speed != null && !info.power ? (S.cam.noRing || 0) + 1 : 0;
     if (S.cam.noRing > 30 && !S.cam.ringWarned && cam.running) {
       S.cam.ringWarned = true;
@@ -299,6 +289,7 @@ const cam = new ScreenCam({
     }
   },
 });
+const camBtn = $('camBtn');
 // vizör: kamera açıkken küçük canlı görüntü (yeşil çerçeve = Togg ekranına kilitli)
 const thumb = $('camThumb');
 function placeVideo() {
@@ -309,16 +300,12 @@ function placeVideo() {
   } else if (!cam.running) thumb.hidden = true;
 }
 // canlı görünüm: fotoğraf / dokunma yok, yalnız botun ne bulduğunu gösterir
-const live = new LiveView(cam, {
-  onClose: placeVideo,
-  onOff: () => stopCam(),
-  onReset: () => msg('Kamera öğrenimi sıfırlandı: bot Togg ekranını baştan bulur.'),
-});
+const live = new LiveView(cam, { onClose: placeVideo });
 
 async function startCam() {
   try {
     await cam.start();
-    $('camBtn').setAttribute('aria-pressed', 'true');
+    camBtn.setAttribute('aria-pressed', 'true');
     placeVideo();
     save('togg-v8-cam', 1);
     return true;
@@ -329,7 +316,8 @@ async function startCam() {
 }
 function stopCam() {
   cam.stop();
-  $('camBtn').setAttribute('aria-pressed', 'false');
+  camBtn.setAttribute('aria-pressed', 'false');
+  camBtn.classList.remove('lock');
   save('togg-v8-cam', 0);
   placeVideo();
 }
@@ -339,36 +327,27 @@ async function openLive() {
   live.open();
 }
 // kamera düğmesi doğrudan açar: ayar yok, bot ekranı kendisi bulur
-$('camBtn').onclick = async () => {
+camBtn.onclick = async () => {
   if (cam.running) stopCam();
   else if (await startCam()) msg('Kamera açık: telefonu Togg ekranına tut, hız rakamını kendisi bulur. Elde sallanması sorun değil.');
 };
 thumb.onclick = openLive;
-$('calOpen').onclick = openLive;
 $('camReset').onclick = () => { cam.resetRef(); updateBotPanel(); msg('Kamera öğrenimi sıfırlandı.'); };
 
 // ---------- motor seçimi ----------
 const engDlg = $('engines');
-const engSel = $('engSel');
 function setEngine(id) {
   prof = engineById(id);
   try { localStorage.setItem('togg-v8-engine', prof.id); } catch (_) {}
   engine.setProfile(prof);
   audio.send({ engine: prof.id });
   e3d.setEngine(prof);
-  tak.setProfile(prof);
-  $('brandEng').textContent = prof.short;
-  $('engName').textContent = prof.name;
-  $('engDesc').textContent = prof.desc || '';
-  engSel.value = prof.id;
+  $('engBtn').textContent = prof.short;
   for (const b of $('engList').children) b.setAttribute('aria-pressed', String(b.dataset.id === prof.id));
   S.abT = 0;
-  lastKey = ''; lastTak = '';
+  lastKey = '';
 }
 for (const p of ENGINES) {
-  const o = document.createElement('option');
-  o.value = p.id; o.textContent = p.name;
-  engSel.appendChild(o);
   const b = document.createElement('button');
   b.type = 'button';
   b.className = 'engCard' + (p.type === 'jet' ? ' jet' : '');
@@ -382,29 +361,24 @@ for (const p of ENGINES) {
   b.onclick = () => { setEngine(p.id); engDlg.close(); msg(`${p.name} seçildi.`, false, 4); };
   $('engList').appendChild(b);
 }
-engSel.onchange = () => setEngine(engSel.value);
 $('engBtn').onclick = () => (engDlg.showModal ? engDlg.showModal() : engDlg.setAttribute('open', ''));
 $('closeEng').onclick = () => engDlg.close();
 engDlg.addEventListener('click', (e) => { if (e.target === engDlg) engDlg.close(); });
 
 // ---------- sayfalar ----------
-const TABS = { tTogg: 'pgTogg', tMotor: 'pgMotor', tPerf: 'pgPerf' };
+const TABS = { tTogg: 'pgTogg', tMotor: 'pgMotor' };
 function showPage(tab) {
   for (const [t, pg] of Object.entries(TABS)) {
     $(t).setAttribute('aria-selected', String(t === tab));
     $(pg).classList.toggle('on', t === tab);
   }
   S.page = TABS[tab];
-  lastKey = ''; lastTak = ''; gMeter.size = 0;
+  lastKey = '';
   if (S.page === 'pgTogg') layoutDials();
   if (S.page === 'pgMotor') e3d.resize();
   try { localStorage.setItem('togg-v8-page', tab); } catch (_) {}
 }
 for (const t of Object.keys(TABS)) $(t).onclick = () => showPage(t);
-$('perfReset').onclick = () => {
-  perf.reset(); perf.clearBest(); lastPerf = '';
-  msg('Performans ölçümleri sıfırlandı.', false, 4);
-};
 
 // ---------- ayarlar ----------
 const dlg = $('settings');
@@ -413,14 +387,6 @@ $('openSet').onclick = () => {
   if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', '');
 };
 $('closeSet').onclick = () => (dlg.close ? dlg.close() : dlg.removeAttribute('open'));
-for (const b of dlg.querySelectorAll('.stabs button')) {
-  b.onclick = () => {
-    for (const o of dlg.querySelectorAll('.stabs button')) {
-      o.setAttribute('aria-selected', String(o === b));
-      $(o.dataset.pane).classList.toggle('on', o === b);
-    }
-  };
-}
 dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
 
 function showK() {
@@ -456,35 +422,34 @@ $('relearn').onclick = () => {
 };
 
 const fmt = (x, d = 2) => x.toFixed(d).replace('.', ',');
+// GPS'ten araç ivmesi: Doppler hızlarının sınırlı ortalaması (bozuk ölçüm kapısıyla), yoksa
+// konum farkından türetilen hızın farkı
+function gpsAccel(t) {
+  if (!S.gps || t - S.gps.t > 3) return null;
+  const a = hf.gpsAccel(t);
+  return a != null && t - hf.gpsT < 3 ? a : S.aGps;
+}
 function updateBotPanel() {
   const C = S.cam, tn0 = now();
   $('cState').textContent = cam.running ? (cam.locked ? 'kilitli' : 'arıyor') : 'kapalı';
   $('cRef').textContent = cam.refLearned >= 20 ? `öğrenildi (${cam.refLearned} kare)${cam.ref.light ? '' : ' · koyu tema'}`
     : cam.refLearned ? `öğreniliyor (${cam.refLearned} kare)` : 'varsayılan Togg yerleşimi';
-  const hfOk = hf.confidence > 0.3;
-  $('hState').textContent = tn0 - S.imuT > 0.5 ? 'sensör yok' : hfOk ? 'çalışıyor' : 'öğreniyor';
-  $('hDir').textContent = `%${Math.round(clamp(hf.confidence, 0, 1) * 100)}`;
-  $('hShake').textContent = hfOk ? `${fmt(hf.shake)} m/s²` : '-';
-  $('hW').textContent = hfOk ? `%${Math.round(hf.imuWeight * 100)}` : '%0';
-  $('hAcc').textContent = `${fmt(S.aLong)} m/s² · ${S.src}`;
-  $('cSpd').textContent = cam.running && tn0 - C.spdT < 1.5 ? `${C.spd} km/s` : '-';
   $('cFont').textContent = `${cam.learnedCount}/10 rakam öğrenildi`;
-  $('cK').textContent = C.kN >= 15 ? `kameradan +${fmt((S.k - 1) * 100, 1)} %` : 'sabit hızda öğrenilir';
   $('cPow').textContent = !cam.running || tn0 - C.powT > 1.5 ? '-'
-    : `GÜÇ ${Math.round(C.pow)}° · ŞARJ ${Math.round(C.reg)}°${C.bat != null ? ` · batarya %${Math.round(C.bat * 100)}` : ''}`;
+    : `GÜÇ ${Math.round(C.pow)}° · ŞARJ ${Math.round(C.reg)}°${accelBot.learned ? ' · bağ öğrenildi' : ''}`;
   $('cArc').textContent = `${arcPow.learned || arcReg.learned ? '' : 'varsayılan: '}90° = GÜÇ ${Math.round(90 * arcPow.k * PMAX / 1000)} kW · ŞARJ ${Math.round(90 * arcReg.k * PMAX / 1000)} kW`;
-  $('cAcc').textContent = tn0 - C.accT < 1 ? `${fmt(S.aLong, 2)} m/s² (hız değişiminden)${accelBot.learned ? ` · halka öğrenildi` : ''}`
-    : `kamera hızı yok: ${axis.confidence >= 0.6 ? 'ivmeölçer' : 'GPS'}`;
   $('cMs').textContent = cam.running ? `${fmt(cam.procMs, 1)} ms / kare` : '-';
-  const p = bot.progress;
-  $('bPct').textContent = `%${Math.round(p * 100)}`;
-  $('bBar').style.width = p * 100 + '%';
+  $('hAcc').textContent = `${fmt(S.aLong)} m/s² · ${S.src}`;
+  const hfOk = hf.confidence > 0.3, imuLive = tn0 - S.imuT < 0.5;
+  $('hDir').textContent = imuLive ? `%${Math.round(clamp(hf.confidence, 0, 1) * 100)}` : 'sensör yok';
+  $('hShake').textContent = hfOk ? `${fmt(cam.running ? hf.shake : Math.sqrt(hf.hfVar))} m/s²` : '-';
+  $('hW').textContent = !hfOk ? '%0' : `%${Math.round((tn0 - C.spdT < 1.5 ? hf.imuWeight : hf.gpsWeight) * 100)}`;
+  $('bPct').textContent = `%${Math.round(bot.progress * 100)}`;
   $('bAxis').textContent = axis.confidence >= 1 ? 'öğrenildi' : `%${Math.round(axis.confidence * 100)}`;
   $('bScale').textContent = bot.nL >= 6 ? `×${fmt(bot.scale)} / ${bot.bias >= 0 ? '+' : ''}${fmt(bot.bias)} m/s²` : 'hızlanınca öğrenilir';
-  $('bLat').textContent = bot.latN >= 4 ? (bot.latSign > 0 ? 'normal' : 'ters (düzeltildi)') : 'virajda öğrenilir';
-  const tn = bot.tune;
-  $('bVib').textContent = `${fmt(bot.vibration)} m/s² → ${Math.round(tn.tau * 1000)} / ${Math.round(tn.lead * 1000)} ms`;
   $('bErr').textContent = bot.nL >= 6 ? `${Math.round(bot.errG * 1000)} mg` : '-';
+  const ga = gpsAccel(tn0);
+  $('gAcc').textContent = ga == null ? '-' : `${fmt(ga)} m/s²${hf.gacc.ok ? '' : ' (başlıyor)'}`;
 }
 
 // ---------- başlat / durdur ----------
@@ -497,7 +462,7 @@ async function requestSensors() {
       if (r !== 'granted') throw new Error('reddedildi');
       window.addEventListener('devicemotion', onMotion);
     } catch (e) {
-      chip('cImu', 'IMU ✕', 'warn');
+      chip('cImu', 'Sensör ✕', 'warn');
     }
   } else window.addEventListener('devicemotion', onMotion);
   if ('geolocation' in navigator && S.geoId == null) {
@@ -617,7 +582,7 @@ function tick() {
     S.gv = Math.max(0, S.gv + a * dt);
     kmh = S.gv * 3.6;
     load = thr > 0.02 ? thr : a < -0.3 ? -0.3 : 0;
-    S.aLong = a; S.aLat = 0; S.src = 'garaj';
+    S.aLong = a; S.src = 'garaj';
   } else {
     // ivmeölçer ancak ileri ekseni öğrenildiyse (telefon tutucuda, GPS'le) güvenilir. Telefon
     // elde ve kamera Togg'a tutuluyorsa el hareketi "gaz/fren" sanılır: o zaman Togg'un
@@ -627,7 +592,10 @@ function tick() {
     const imuOk = imuLive && axis.confidence >= 0.6;
     const aCam = accelBot.accel(t - cam.lag);
     const aImu = imuOk ? S.aF - fusion.b : null;
-    if (aImu == null) fusion.predict(aCam ?? S.aGps, dt, t);
+    // kamerasız: GPS ivmesi; telefon eldeyse ivmeölçerin GPS ölçümünden bu yana değişimi eklenir
+    // (frene basış GPS'in ~1-2 sn gecikmesi yerine ~0,4 sn'de; sarsıntıya göre ağırlıklı)
+    const aG = gpsAccel(t);
+    if (aImu == null) fusion.predict(aCam ?? aG ?? 0, dt, t, aCam != null ? 0.6 : 2);
     if (imuOk && isStationary(t)) fusion.zeroVelocity();
     const v = fusion.v;
     // ivmeölçerin yalnız hızlı değişimi (tutucuda) kamera ivmesine eklenir
@@ -645,13 +613,10 @@ function tick() {
       aLong = aImu + clamp(S.jerk, -15, 15) * bot.tune.lead;
       S.src = 'tutucu IMU';
     } else {
-      aLong = S.aGps;
-      S.src = S.gps && t - S.gps.t < 3 ? 'GPS' : '-';
+      aLong = aG ?? 0;
+      S.src = aG == null ? '-' : hand && hf.gpsWeight > 0.3 ? 'GPS+IMU' : 'GPS';
     }
     S.aLong = aLong;
-    // yanal ivme (G-metre): tutucu ivmeölçeri, elde füzyon, yoksa GPS rotası
-    const aLat = imuOk ? S.aL : hand ? hf.imuLat : S.yawRate * v;
-    S.aLat += (aLat - S.aLat) * (1 - Math.exp(-dt / 0.15));
     load = estimateLoad(aLong, v, grade.grade);
     // dururken ya da sürünürken belirgin ivme yoksa gaz yok
     if (v < 0.5 && aLong < 0.4) load = Math.min(load, 0);
@@ -676,7 +641,6 @@ function tick() {
     S.abT += dt;
     if (was < 1.8 && S.abT >= 1.8) { S.machT = t; e3d.boom(); }
   } else if (r.load < 0.75) S.abT = 0;
-  perf.update(t, dt, kmh, S.aLong, S.aLat);
 
   S.kmhShown += (kmh - S.kmhShown) * (1 - Math.exp(-dt / 0.12));
   // kadrandaki güç: motor gücü / 160 kW (− rejen)
@@ -686,12 +650,11 @@ function tick() {
 
   // durum çipleri
   if (S.mode === 'drive' && S.running) {
+    // sensör: tutucuda kalibrasyon ilerlemesi ya da elde ileri yön güveni (hangisi yüksekse)
     if (imuLive) {
-      const conf = axis.confidence;
-      chip('cImu', conf >= 1 ? 'IMU' : `IMU %${Math.round(conf * 100)}`, conf >= 1 ? 'ok' : 'warn');
-    } else chip('cImu', 'IMU ✕', 'warn');
-    const p = bot.progress;
-    chip('cBot', p >= 0.95 ? 'BOT' : `BOT %${Math.round(p * 100)}`, p >= 0.95 ? 'ok' : 'warn');
+      const p = clamp(Math.max(Math.min(axis.confidence, bot.progress / 0.95), hf.confidence), 0, 1);
+      chip('cImu', p >= 1 ? 'Sensör' : `Sensör %${Math.round(p * 100)}`, p >= 1 ? 'ok' : 'warn');
+    } else chip('cImu', 'Sensör ✕', 'warn');
   }
   if (dlg.open && t - panelT > 0.5) { panelT = t; updateBotPanel(); }
   draw(t, dt);
@@ -699,9 +662,7 @@ function tick() {
 }
 
 // ---------- çizim ----------
-let lastKey = '', lastPedal = '', lastTak = '', lastPerf = '', statT = 0, perfT = 0;
-const f1 = (x) => x.toFixed(1).replace('.', ',');
-const tm = (x) => (x == null ? '-' : `${f1(x)} sn`);
+let lastKey = '', lastPedal = '';
 function draw(t, dt) {
   const flash = S.limiter && Math.floor(t * 8) % 2 === 0;
   const jet = prof.type === 'jet', n1 = jet ? S.rpm / prof.redline : 0;
@@ -715,46 +676,11 @@ function draw(t, dt) {
     if (key !== lastKey) {
       lastKey = key;
       spdDial.draw({ kmh: S.kmhShown, on: S.running });
-      powDial.draw({ power, regen, battery, rpm: S.rpm, limiter: S.limiter, flash, on: S.running, label: prof.short, jet, n1, ab: S.ab });
+      powDial.draw({ power, regen, battery, rpm: S.rpm, limiter: S.limiter, flash, on: S.running, jet, n1, ab: S.ab });
     }
   } else if (S.page === 'pgMotor') {
     e3d.frame(dt, S.rpm, S.running ? S.audioLoad || 0 : 0, S.running, { afterburner: S.ab });
     $('mach').classList.toggle('on', t - S.machT < 1.6);
-    const tk = [Math.round(S.rpm / 20), Math.round((S.audioLoad || 0) * 50), S.running, S.limiter, S.ab, tak.size, $('takDial').clientWidth].join('|');
-    if (tk !== lastTak) { lastTak = tk; tak.draw({ rpm: S.rpm, load: S.running ? S.audioLoad || 0 : 0, on: S.running, limiter: S.limiter, ab: S.ab, label: prof.short }); }
-    if (t - statT > 0.1) {
-      statT = t;
-      const v = Math.max(S.mode === 'garage' ? S.gv : fusion.v, 1);
-      const lp = Math.max(0, S.load);
-      const kw = (lp * maxTractiveForce(v) * v) / SPEC.driveEff / 1000;
-      $('sRpm').textContent = jet ? `%${Math.round(n1 * 100)} N1` : String(Math.round(S.rpm / 10) * 10);
-      $('sLoad').textContent = `%${Math.round(lp * 100)}`;
-      $('sKw').textContent = `${Math.round(Math.min(kw, PMAX / 1000))} kW`;
-      $('sNm').textContent = `${Math.round(lp * SPEC.torqueNm)} Nm`;
-      $('sAcc').textContent = `${fmt(S.aLong, 1)} m/s²`;
-      $('sKmh').textContent = `${Math.round(S.kmhShown)} km/s`;
-      $('sFire').textContent = !S.running ? '-' : jet ? `${Math.round((S.rpm / 60) * prof.blades)} Hz fan` : `${Math.round(firingHz(prof, S.rpm))} Hz`;
-      $('sSrc').textContent = S.src;
-    }
-  } else if (S.page === 'pgPerf') {
-    gMeter.draw({ lon: S.aLong, lat: S.aLat });
-    if (t - perfT > 0.25) {
-      perfT = t;
-      const c = perf.cur, b = perf.best;
-      const pk = JSON.stringify([c, b]);
-      if (pk !== lastPerf) {
-        lastPerf = pk;
-        $('p0100').textContent = tm(c.t0100); $('b0100').textContent = tm(b.t0100);
-        $('p80120').textContent = tm(c.t80120); $('b80120').textContent = tm(b.t80120);
-        $('pQ').textContent = c.q == null ? '-' : `${f1(c.q)} sn · ${Math.round(c.qv)}`;
-        $('bQ').textContent = b.q == null ? '-' : `${f1(b.q)} sn`;
-        $('pBrk').textContent = c.d1000 == null ? '-' : `${f1(c.d1000)} m`;
-        $('bBrk').textContent = b.d1000 == null ? '-' : `${f1(b.d1000)} m`;
-        $('pVmax').textContent = `${Math.round(c.vmax)} km/s`; $('bVmax').textContent = b.vmax == null ? '-' : `${Math.round(b.vmax)} km/s`;
-        $('pGa').textContent = `${fmt(c.gAcc)} g`; $('pGb').textContent = `${fmt(c.gBrk)} g`; $('pGl').textContent = `${fmt(c.gLat)} g`;
-        $('pDist').textContent = c.dist < 1000 ? `${Math.round(c.dist)} m` : `${fmt(c.dist / 1000)} km`;
-      }
-    }
   }
   const ped = S.thr.toFixed(2);
   if (ped !== lastPedal) { lastPedal = ped; $('pedalFill').style.width = S.thr * 100 + '%'; }
@@ -765,6 +691,6 @@ setEngine(prof.id);
 try { const pg = localStorage.getItem('togg-v8-page'); if (pg && TABS[pg]) showPage(pg); } catch (_) {}
 
 // test/hata ayıklama: ?debug ile iç durum konsoldan okunabilir
-if (/[?&]debug/.test(location.search)) window.__v8 = { S, cam, live, bot, accelBot, arcPow, arcReg, fusion, axis, engine, hf, perf, e3d, tak, gMeter, setEngine, showPage, get prof() { return prof; } };
+if (/[?&]debug/.test(location.search)) window.__v8 = { S, cam, live, bot, accelBot, arcPow, arcReg, fusion, axis, engine, hf, e3d, setEngine, showPage, gpsAccel, get prof() { return prof; } };
 
 requestAnimationFrame(tick);

@@ -5,19 +5,15 @@
 const $ = (id) => document.getElementById(id);
 
 export class LiveView {
-  constructor(cam, { onClose, onOff, onReset } = {}) {
+  constructor(cam, { onClose } = {}) {
     this.cam = cam;
     this.onClose = onClose || (() => {});
-    this.onOff = onOff || (() => {});
-    this.onReset = onReset || (() => {});
     this.el = $('live');
     this.view = $('liveView');
     this.cv = $('liveCv');
     this.ctx = this.cv.getContext('2d');
     this.raf = 0;
     $('liveClose').onclick = () => this.close();
-    $('liveReset').onclick = () => { this.cam.resetRef(); this.onReset(); };
-    $('liveOff').onclick = () => { this.close(); this.onOff(); };
   }
 
   get isOpen() { return !this.el.hidden; }
@@ -86,9 +82,8 @@ export class LiveView {
       c.fillText('Togg ekranı aranıyor…', W / 2, H / 2);
       c.textAlign = 'start';
     }
-    const sp = L.speed && now - L.speed.t < 1 ? `${L.speed.value} km/s` : '-';
-    const pw = L.power && now - L.power.t < 0.5 ? L.power : null;
-    const pt = pw ? (pw.regen > 0 ? `ŞARJ ${Math.round(pw.regen)}°` : `GÜÇ ${Math.round(pw.power)}°`) : '-';
-    $('liveRead').textContent = `Hız: ${sp} · ${pt} · yerleşim ${cam.refLearned >= 20 ? 'öğrenildi' : 'öğreniliyor'}`;
+    // okunan hız ve halka görüntünün üzerinde; altta yalnız öğrenme durumu
+    const ok = L.speed && now - L.speed.t < 1;
+    $('liveRead').textContent = `${ok ? 'Okunuyor' : 'Aranıyor'} · ekran yerleşimi ${cam.refLearned >= 20 ? 'öğrenildi' : 'öğreniliyor'} · ${cam.learnedCount}/10 rakam`;
   }
 }

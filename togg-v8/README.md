@@ -21,7 +21,7 @@ darbesi farklı uzunlukta manifolddan, biraz farklı şiddette gelir; bu fark (s
 şiddet, yanmadan yanmaya titreşim) seste yarım/tam devir düzenlerinde alt tonlar üretir ve eşit
 ateşlemeli motorları "vızıltı" olmaktan çıkarır. Jetin tonları ve gürültüsü kulağı yormayacak şekilde
 alçak-orta frekanslarda tutulur (test: ağırlık merkezi < 700 Hz).
-Motor çalışırken de değiştirilebilir (üstteki motor düğmesi ya da Ayarlar → Ses).
+Motor çalışırken de değiştirilebilir (sol üstteki motor adı düğmesi).
 Kaynaklar: [evo: V10 anatomisi](https://www.evo.co.uk/features/206394/the-anatomy-of-a-v10-audilamborghinis-final-naturally-aspirated-engine),
 [IMSA: Lamborghini V10](https://www.imsa.com/news/2020/04/16/what-audi-added-to-lamborghinis-v-10/),
 [Firing order](https://wikiwand.com/en/articles/Firing_order),
@@ -42,11 +42,12 @@ ard yakıcı alevi. Parmakla çevrilir; görünür değilken çizilmez (pil).
 | Katman | Ne yapar |
 | --- | --- |
 | İvmeölçer (60 Hz) | Anlık ileri ivme. Telefonun araçtaki yönü, GPS hız değişimiyle korelasyondan **otomatik öğrenilir** (ilk birkaç hızlanma). |
-| GPS (1 Hz) | Hızı Kalman filtresiyle düzeltir; ivmeölçer sapmasını tahmin eder, gecikmeyi telafi eder. İrtifadan yol eğimi hesaplanır. |
+| GPS (1 Hz) | Hızı Kalman filtresiyle düzeltir; ivmeölçer sapmasını tahmin eder, gecikmeyi telafi eder. İrtifadan yol eğimi hesaplanır. İvme yalnız alıcının **Doppler hızından** hesaplanır (konum farkından türetilen hız çok gürültülü): ölçüm zamanına hizalı Kalman süzgeci (hız + ivme) fiziksel olarak imkânsız sıçramaları kapıdan geçirmez; tek bozuk ölçümün git-gel sıçraması sınırlı ortalamayla bir ölçümde söner, aynı yönde süren büyük değişim (gazdan frene geçiş) ise sınırsız izlenir. Hız süzgecinin bozuk ölçüm kapısı 1,2 sn'den uzun süren sapmayı gerçek sayar (sert frende hız takılmaz). |
+| Kamerasız, telefon elde | Son GPS aralığının ivmesi (aynı aralıktaki ivmeölçer ortalamasıyla birebir hizalı) + ivmeölçerin o aralıktan bu yana **değişimi**: eğim, sapma ve yön hataları farkta gider, frene basış GPS'in 1-2 sn gecikmesi yerine ~0,5 sn'de görünür. Aracın ileri yönü ardışık GPS aralıklarının farkından öğrenilir (telefonun eğim hatasından bağımsız), ani ivmede jiroskop yönü yerçekimine çekilmez. El sarsıntısı ivmeölçerin kendi titreşiminin kayan medyanı ve GPS ile karşılaştırmadan ölçülür; sarsıntı büyüdükçe "şimdi" penceresi uzar, ağırlık azalır ve sonuç yalnız GPS'e döner. Telefon sakinken ivmeölçer bozuk GPS ölçümünü de ayıklar. Simülasyonda (40 sn sürüş, 1 Hz GPS): sakin elde hata eski yönteme göre %40 az, fren ~0,5 sn'de; temiz GPS'te hiçbir sarsıntıda sahte fren yok; çok sarsıntıda eski yöntemle aynı. |
 | Kamera (isteğe bağlı) | Telefon kamerası Togg ekranındaki kadran uygulamasını okur. **Telefonu sabit tutmak gerekmez:** her karede hız rakamı görüntünün herhangi bir yerinde aranır ve işaret noktası olur; rakamın boyu ölçeği, yeri konumu, eğimi açıyı verir. Ekranda aynı boyda iki sayı var (hız ve batarya yüzdesi): hız, kalibrasyondaki yerleşime göre güç kadranının ortasında batarya yüzdesini gören sayıdır; çevresi alttan kapalı halka olan sayı (batarya) hiç hız sayılmaz. Sağdaki güç kadranı rakamdan bulunur, halkanın ortak merkezi ve dış çembere uydurmayla düzeltilir; GÜÇ (turuncu, tepeden saat yönünde) ve ŞARJ (mavi, ters yönde) yayının açısı (her biri en çok çeyrek tur) ve alt yarıdaki batarya dolgusu okunur; batarya yüzdesi rakamı görünüyorsa o kullanılır. Rakam okuma yereldir (OCR kütüphanesi yok, kare başına birkaç ms), hafif eğik tutmaya dayanıklıdır; Togg'un yazı tipini bot sürüşte öğrenir. **Ayar ya da fotoğraf yok:** kamera varsayılan Togg yerleşimiyle başlar, GÜÇ halkasını doğruladığı karelerden yerleşimi öğrenir; halka bulunamazsa ekranı tarar, koyu/açık temayı kendisi dener. Rakamları **yerel bir yapay zekâ ağı** (240→96→11 MLP, `js/digitnet.js`; onlarca yazı tipi, 7 segment ve gerçek Togg kareleriyle bulanıklık, hareket izi, eğim, parlama altında eğitildi; "rakam değil" sınıfı var) ve öğrenilen Togg yazı tipi birlikte okur; ikisi anlaşmazsa kare atlanır. Zayıf okumalar 3 kare üst üste tutarlı olmadan kabul edilmez. Okunan hız Kalman filtresine aracın kendi hızı olarak girer, gösterge farkı kendiliğinden öğrenilir. **Telefon yatay ya da ters tutulabilir:** rakam bulunamazsa görüntü 90°/180°/270° döndürülerek aranır, ayarda bulunan yön kaydedilir. Kelimelerin içindeki harfler ("km/s"nin "s"si gibi) ve ekrandaki yazılar rakam sayılmaz. **Gaz/fren ivme botundan gelir, hızdan değil:** bot Togg hızının zamanla artışından (son 0,5 sn'deki km/s değerlerine doğru uydurarak) ivmeyi hesaplar, motor yükü bu ivmeden ve dirençlerden çıkar; çok yavaşken küçük ivme küçük gaz demektir (eskiden halka gücü hıza bölünüyordu, düşük hızda küçük bir okuma hatası tam gaz oluyordu). GÜÇ/ŞARJ halkası yalnız ileri tahmin olarak eklenir: halkanın son değişimi ivme değişimine çevrilir (bot halka açısı ile kütle başına güç arasındaki bağı GÜÇ ve ŞARJ için ayrı ayrı yolda öğrenir), böylece frene basış ~0,15 sn'de algılanır. Halkanın tam ölçeği (çeyrek tur kaç kW) kadrandaki güç göstergesi için fizikten öğrenilir. **Telefon elde ve kamera Togg'a tutulurken kamera, GPS ve ivmeölçer/jiroskop aynı anda çalışır** (`js/handheld.js`): jiroskop telefonun dünyaya göre yönünü izler (telefonu elde çevirmek ileri ekseni bozmaz), aracın ileri yönü Togg hızının değişimiyle öğrenilir ve GPS rotasıyla döndürülür. İvmeölçer yalnız kamera ölçümünden bu yana olan anlık değişimi ekler (frene basış daha erken). El sarsıntısı, ivmeölçerin değişimi kameranın ölçtüğüyle sürekli karşılaştırılarak ölçülür; sarsıntı büyüdükçe katkısı azalır, çok sarsıntıda sıfırlanır ve sonuç kamera kadar iyi kalır (testte sakin tutuşta hata %15 daha az, hiçbir sarsıntıda yanlış fren yok). İvmeölçer ancak telefon tutucuda ve ileri ekseni öğrenildiyse hızlı değişimi ekler. Kamera kare başına işlem süresine göre saniyede 30 kareye kadar okur. Rakam görünmediğinde sensör ve GPS'le devam edilir. |
 | Kalibrasyon botu | GPS hızından gerçek ivmeyi (dv/dt) ve viraj ivmesini (hız × yön değişimi) hesaplar; telefon sensörünün ölçek ve sapmasını, sağ/sol yönünü sürüş boyunca öğrenip düzeltir. Yol titreşimine göre süzgeci ve gaz ileri tahminini ayarlar. Ayarlar ekranında ilerlemesi ve bulduğu değerler görünür. |
 | Gaz tepkisi | İvmedeki ani değişim (jerk) ile 40-70 ms ileri tahmin: süzgeç gecikmesi telafi edilir, gaza basınca ses hemen kalkar. Motor kapalıyken gaz yok, devir 0. |
-| Sayfalar | **Togg** (Togg tarzı kadranlar), **Motor 3D** (canlı model, devir saati, devir/gaz/güç/tork/ivme/hız/ateşleme frekansı/ivme kaynağı), **Performans** (G-metre; 0-100, 80-120, 402 m, 100-0 fren mesafesi, azami hız, en büyük gaz/fren/yanal g, yol; en iyiler saklanır). Ayarlar sekmeli: Ses, Kamera, Sensörler, Araç. |
+| Arayüz | Her bilgi tek yerde. İki sayfa: **Togg** (hız ve GÜÇ/ŞARJ/devir kadranları) ve **Motor 3D** (yalnız canlı model; ses duvarında MACH 1). Üst şerit: motor adı (dokununca motor seçici), GPS ve Sensör durumu, kamera düğmesi (Togg ekranına kilitlenince yeşil), ayarlar. Ayarlar tek sayfa: ses, patlama, gösterge farkı, iki sıfırlama düğmesi; ölçülen değerler "Teknik ayrıntılar" altında kapalı. |
 | Kadranlar | Togg'un ön yolcu ekranındaki kadran uygulamasının görünümünde: solda altı açık, bölmeli hız yayı ve büyük hız rakamı (km/s, 185'e kadar); sağda 8 bölmeli halka: üst yarıda GÜÇ turuncu tepeden saat yönünde, ŞARJ mavi ters yönde, her biri çeyrek tur (kamera halkanın ölçeğini öğrendiyse Togg'unkiyle aynı ölçekte); alt yarı batarya (kameradan okunan Togg bataryası, dolu = yarım tur); ortada V8 devri, kesicide KESİCİ. |
 | Gösterge farkı | Araç göstergesi gerçek hızdan biraz fazla gösterir; ayardan (0 - +8 %) eşitlenir, 185 km/s kesici de buna göre çalışır. |
 | Araç modeli | 160 kW, 350 Nm, ~2200 kg, Cd 0,28, 235/50 R19, redüksiyon 10,5 (0-100 = 7,7 sn, resmi 7,6-7,8 sn). GÜÇ halkası motor mili gücüdür (tam gazda 160 kW), ŞARJ halkası 80 kW'a kadar rejen. İvme + direnç kuvvetleri, motor yüküne (gaz pedalına) çevrilir. |
@@ -68,13 +69,13 @@ Açtıktan sonra "Ana ekrana ekle" ile tam ekran uygulama gibi kullanılır.
 
 1. Telefonu tutucuya sabitle (dik ya da yatay, fark etmez).
 2. **Motoru çalıştır**: hareket ve konum izni ver (iPhone'da hareket izni ayrıca sorulur).
-3. Sür. Üstteki "Bot" çipi "Bot hazır" olunca kalibrasyon tamamdır (birkaç hızlanma, fren ve viraj).
-4. Sağ üstteki **ayar** düğmesi: ses, patlama şiddeti, gösterge farkı ve botun durumu.
+3. Sür. Üstteki "Sensör" çipi yeşil olunca kalibrasyon tamamdır (birkaç hızlanma, fren ve viraj).
+4. Sağ üstteki **ayar** düğmesi: ses, patlama şiddeti, gösterge farkı; botun bulduğu değerler "Teknik ayrıntılar" altında.
    Telefonu tutucuda çevirirsen "yeniden öğren"e bas (büyük dönüşleri bot kendisi de fark eder).
 5. İsteğe bağlı **kamera** (üstteki kamera düğmesi). Ayar yok: düğmeye bas, telefonu Togg ekranına tut.
-   Hız rakamını gördüğü anda kilitlenir (sol üstteki küçük vizör yeşil olur). Vizöre dokununca canlı
+   Hız rakamını gördüğü anda kilitlenir (kamera düğmesi ve küçük vizör yeşil olur). Vizöre dokununca canlı
    görünüm açılır: botun bulduğu rakam ve güç halkası çizilir. Telefon elde sallanabilir, yan/ters tutulabilir.
-6. **Motor seçimi**: üstteki motor düğmesi. **Motor 3D** sekmesinde model, **Performans** sekmesinde ölçümler.
+6. **Motor seçimi**: sol üstteki motor adı. **Motor 3D** sayfasında çalışan model.
 7. **Garaj** modu: araç dururken sesi denemek için. Motoru çalıştır, pedala basılı tut, sağa kaydırdıkça gaz artar.
 
 Not: Bluetooth hoparlör 150-250 ms gecikme ekleyebilir; en keskin gaz tepkisi
@@ -103,9 +104,8 @@ arka plan uğultusunu doğal bir sönümle temizler ve `sounds/pops.wav` + `soun
 - `js/screencam.js`: kamerayla Togg ekranından hız rakamı ve GÜÇ/ŞARJ halkası okuma
 - `js/camui.js`: canlı kamera görünümü (algılananı gösterir)
 - `js/digitnet.js`: rakam tanıma ağı ağırlıkları (`tools/train_digits.*` ile üretilir)
-- `js/handheld.js`: elde tutma füzyonu (jiroskop yönü, ileri yön öğrenimi, sarsıntıya göre ağırlık)
+- `js/handheld.js`: elde tutma füzyonu (jiroskop yönü, ileri yön öğrenimi, sarsıntıya göre ağırlık, GPS ivme süzgeci)
 - `js/engines.js`: motor profilleri · `js/engine3d.js` + `js/vendor/three.module.min.js`: 3D model
-- `js/perf.js`: performans ölçümleri
 - `js/vehicle.js`: Togg modeli, yük tahmini, sanal devir
 - `js/fusion.js`: Kalman filtresi, eksen öğrenme, eğim
 - `js/engine-dsp.js` + `js/engine-worklet.js` + `js/audio.js`: motor ve jet ses sentezi
@@ -123,5 +123,5 @@ node togg-v8/test/sim.mjs
 gecikmeli GPS), kalibrasyon botu (ölçek/sapma hatalı ve ters takılı sensör), kameradan rakam okuma, GÜÇ/ŞARJ halkası okuma, serbest tutulan telefonda hızın batarya yüzdesiyle karışmaması, "km/s" harfinin rakam sanılmaması, yatay/ters tutuş, ivme botu (yavaşken az gaz, fren algılama, halka bağını öğrenme), halkanın bilinmeyen tam ölçeğini öğrenme, motor kapalıyken
 gaz kilidi, ses motoru (rölanti, seyir, tam gaz, kesici, patlama), her motorun ateşleme frekansı,
 jet türbin gecikmesi / ard yakıcı / ses duvarı, elde tutma füzyonu (0-6 m/s² el sarsıntısı, telefon
-±15° dönerken), yapay zekânın rakam olmayanı reddetmesi ve performans ölçer kontrol edilir;
+±15° dönerken), kamerasız elde GPS + ivmeölçer füzyonu (sarsıntı 0-6 m/s², temiz ve %4 bozuk GPS; eski yöntemden kötü olmaması, sahte fren) ve tek bozuk GPS ölçümü, yapay zekânın rakam olmayanı reddetmesi kontrol edilir;
 örnek sesler `togg-v8/test/out/*.wav` olarak yazılır.

@@ -1,16 +1,16 @@
 // Kamera ayarı (bir kez): Togg ekranının fotoğrafı çekilir, donmuş karede
-// 1) hız rakamları kutuya alınır, 2) ivme kadranının merkezine, 3) dış halkasına dokunulur.
+// 1) hız rakamları kutuya alınır, 2) sağdaki güç (batarya %) kadranının merkezine, 3) dış halkasına dokunulur.
 // Bundan ekranın yerleşimi öğrenilir (rakama göre göreli); sonra telefon istenildiği gibi
-// tutulabilir: her karede hız rakamı aranır, kadran ondan bulunur.
+// tutulabilir: her karede hız rakamı aranır, güç kadranı ondan bulunur.
 
 const $ = (id) => document.getElementById(id);
 
 const STEPS = {
   aim: 'Togg ekranındaki kadranları kadraja al ve <b>Çek</b>. Telefonu sadece bu an için sabit tut.',
-  speed: '1/3 · Fotoğrafta <b>hız rakamlarının</b> üzerinden parmağını sürükleyip kutu çiz.',
-  gc: '2/3 · <b>İvme kadranının ortasına</b> dokun.',
-  gr: '3/3 · İvme kadranının <b>en dış halkasına</b> dokun.',
-  live: 'Telefonu oynat, yaklaştır, uzaklaştır: yeşil kutu rakamı, turuncu halka kadranı izlemeli. Doğruysa <b>Kaydet</b>.',
+  speed: '1/3 · Fotoğrafta <b>hız rakamlarının</b> (km/s, soldaki) üzerinden parmağını sürükleyip kutu çiz.',
+  gc: '2/3 · Sağdaki <b>batarya % / GÜÇ kadranının ortasına</b> dokun.',
+  gr: '3/3 · Aynı kadranın <b>en dış halkasına</b> dokun.',
+  live: 'Telefonu oynat, yaklaştır, uzaklaştır: yeşil kutu hız rakamını, turuncu çember güç kadranını izlemeli. Doğruysa <b>Kaydet</b>.',
 };
 
 export class CalibrationUI {
@@ -61,7 +61,6 @@ export class CalibrationUI {
     $('calShot').hidden = !(s === 'aim' || s === 'live');
     $('calShot').textContent = s === 'aim' ? 'Çek' : 'Yeniden çek';
     $('calSkip').hidden = !(s === 'gc' || s === 'gr');
-    $('calSkip').textContent = 'İvme yok';
     $('calDone').hidden = s !== 'live';
   }
 
@@ -176,7 +175,7 @@ export class CalibrationUI {
       $('calRead').textContent = '';
       return;
     }
-    // canlı: bulunan rakam, kadran ve top
+    // canlı: bulunan rakam, kadran ve güç yayı
     const L = this.cam.last;
     const a = L.anchor && now - L.anchor.t < 0.4 ? L.anchor : null;
     if (a) {
@@ -189,17 +188,20 @@ export class CalibrationUI {
       if (d && this.cam.ref && this.cam.ref.g) {
         c.strokeStyle = d.fit ? '#ff8a3d' : 'rgba(255,138,61,.5)';
         c.beginPath(); c.arc(X(d.cx), Y(d.cy), d.r * s, 0, Math.PI * 2); c.stroke();
-        const bl = L.ball && now - L.ball.t < 0.4 ? L.ball : null;
-        if (bl) {
-          const ca = Math.cos(a.ang), sa = Math.sin(a.ang);
-          const bx = d.cx + (ca * bl.x - sa * bl.y) * d.r, by = d.cy + (sa * bl.x + ca * bl.y) * d.r;
-          c.fillStyle = '#ff8a3d';
-          c.beginPath(); c.arc(X(bx), Y(by), 6, 0, Math.PI * 2); c.fill();
+        const pw = L.power && now - L.power.t < 0.4 ? L.power : null;
+        if (pw) {
+          // okunan GÜÇ (turuncu) / ŞARJ (mavi) yayını kadranın biraz dışına çiz
+          const rr = (d.r * 1.08) * s, base = a.ang - Math.PI / 2;
+          c.lineWidth = 5;
+          if (pw.power > 0) { c.strokeStyle = '#f9b10f'; c.beginPath(); c.arc(X(d.cx), Y(d.cy), rr, base, base + (pw.power * Math.PI) / 180); c.stroke(); }
+          if (pw.regen > 0) { c.strokeStyle = '#2bb7e6'; c.beginPath(); c.arc(X(d.cx), Y(d.cy), rr, base - (pw.regen * Math.PI) / 180, base); c.stroke(); }
+          c.lineWidth = 2;
         }
       }
     }
     const sp = L.speed && now - L.speed.t < 1 ? `${L.speed.value} km/s` : '-';
-    const bl = L.ball && now - L.ball.t < 0.5 ? 'bulundu' : '-';
-    $('calRead').textContent = `Hız: ${sp} · Top: ${bl}`;
+    const pw = L.power && now - L.power.t < 0.5 ? L.power : null;
+    const pt = pw ? (pw.regen > 0 ? `ŞARJ ${Math.round(pw.regen)}°` : `GÜÇ ${Math.round(pw.power)}°`) : '-';
+    $('calRead').textContent = `Hız: ${sp} · ${pt}`;
   }
 }

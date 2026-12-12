@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <title>T10X V8 sanal egzoz</title>
-<meta name="claude:search" content="A single-screen phone web app that plays a synthesized V8 supercar exhaust sound for an electric SUV, driven by the phone's motion sensors, GPS and optionally the camera reading the car's own on-screen speed and G-meter dials. Two small round digital dials in a dark in-car style: a speedometer with a segmented rev ring, and a G-meter with four rings and a moving ball. A slim power bar, drive and garage modes with a hold-to-drive pedal, and a settings sheet with volume, backfire strength, speedometer offset and a calibration bot that learns acceleration from GPS speed.">
+<meta name="claude:search" content="A single-screen phone web app that plays a synthesized V8 supercar exhaust sound for an electric SUV, driven by the phone's motion sensors, GPS and optionally the camera reading the car's own passenger-screen dials (speed number and the power/regen ring). Two round digital dials styled like the car's screen on a warm dark background: a speedometer with a segmented open arc and a big number, and a power ring that fills orange clockwise for power and blue counterclockwise for regen with engine rpm in the middle. Drive and garage modes with a hold-to-drive pedal, and a settings sheet with volume, backfire strength, speedometer offset, camera status and a calibration bot that learns from GPS speed.">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -20,7 +20,7 @@ PICTURE: hız kadranı (dış halkada devir) ve G-metre (halkalar + top).
 COLOUR and TYPE: siyaha yakın grafit, buz beyazı rakam, turkuaz vurgu, kırmızı yalnız kesici ve motor düğmesi; Saira Semi Condensed.
 LAYOUT: üst şerit (marka, durum, ayar), ortada kadranlar, altta ince güç barı ve kontroller.
 */
-:root{color-scheme:dark;--bg:#05080b;--panel:#0d1318;--panel2:#121a21;--line:#1c2732;--ink:#f2f6f8;--mute:#7d8a96;--teal:#38d6c8;--red:#ff3b47;--amber:#ff8a3d;
+:root{color-scheme:dark;--bg:#0b0a0a;--panel:#151312;--panel2:#1c1917;--line:#2b2623;--ink:#f2f6f8;--mute:#7d8a96;--teal:#38d6c8;--red:#ff3b47;--amber:#ff8a3d;
   font-family:"Saira Semi Condensed",system-ui,sans-serif}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none}
@@ -47,13 +47,6 @@ header{display:flex;align-items:center;gap:8px;min-height:40px}
 .dial canvas{position:absolute;inset:0;width:100%;height:100%}
 
 footer{display:grid;gap:8px}
-.power{display:grid;grid-template-columns:auto minmax(0,1fr) 4.6em;gap:8px;align-items:center;font-size:12px;color:var(--mute)}
-.track{position:relative;height:6px;border-radius:3px;background:var(--panel2);overflow:hidden}
-.track i,.track b{position:absolute;top:0;bottom:0;width:0}
-.track i{left:18%;background:linear-gradient(90deg,var(--teal),#9ef3ea);border-radius:0 3px 3px 0}
-.track b{right:82%;background:#4aa3ff;border-radius:3px 0 0 3px}
-.track::after{content:"";position:absolute;left:18%;top:0;bottom:0;width:2px;background:#3a4651}
-.power output{text-align:right;color:var(--ink);font-variant-numeric:tabular-nums;font-size:13px}
 #msg{margin:0;font-size:13px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:0}
 #msg.err{color:#ffb4a8}
 #msg:empty{display:none}
@@ -146,16 +139,11 @@ dt{color:var(--mute)}dd{margin:0;text-align:right;font-variant-numeric:tabular-n
 
   <main class="dials" id="dials" aria-label="Kadranlar">
     <button id="camThumb" class="thumb" type="button" hidden aria-label="Kamera görüntüsü; ayarlamak için dokun"></button>
-    <div class="dial"><canvas id="spdDial" role="img" aria-label="Hız ve devir kadranı"></canvas></div>
-    <div class="dial"><canvas id="gDial" role="img" aria-label="İvme kadranı"></canvas></div>
+    <div class="dial"><canvas id="spdDial" role="img" aria-label="Hız kadranı"></canvas></div>
+    <div class="dial"><canvas id="powDial" role="img" aria-label="Güç, şarj ve devir kadranı"></canvas></div>
   </main>
 
   <footer>
-    <div class="power" aria-label="Güç barı">
-      <span>Şarj · Güç</span>
-      <div class="track"><b id="regenFill"></b><i id="powFill"></i></div>
-      <output id="powTxt">0 kW</output>
-    </div>
     <p id="msg" role="status"></p>
     <div id="pedal" class="off" aria-label="Gaz pedalı"><i id="pedalFill"></i><span id="pedalTxt">Önce motoru çalıştır</span></div>
     <div class="controls">
@@ -184,12 +172,13 @@ dt{color:var(--mute)}dd{margin:0;text-align:right;font-variant-numeric:tabular-n
 
     <section class="bot" aria-label="Togg ekranı okuma">
       <h3>Togg ekranı (kamera) <output id="cState">kapalı</output></h3>
-      <p class="small">Telefon kamerası Togg ekranındaki kadran uygulamasını okur: hız rakamı ve ivme topu. Telefonu sabit tutmak gerekmez; rakamı gördüğü anda kilitlenir, uzaklık ve konum fark etmez. Bot, bunlarla telefonun hızını, gösterge farkını ve sensörünü aracın kendi değerlerine eşitler.</p>
+      <p class="small">Telefon kamerası Togg ekranındaki kadran uygulamasını okur: hız rakamı ve sağ kadrandaki GÜÇ/ŞARJ halkası. Telefonu sabit tutmak gerekmez; rakamı gördüğü anda kilitlenir, uzaklık ve konum fark etmez. Bot, bunlarla telefonun hızını, gösterge farkını ve sensörünü aracın kendi değerlerine eşitler.</p>
       <dl>
         <dt>Okunan hız</dt><dd id="cSpd">-</dd>
         <dt>Togg yazı tipi</dt><dd id="cFont">-</dd>
         <dt>Gösterge farkı</dt><dd id="cK">-</dd>
-        <dt>İvme topu</dt><dd id="cBall">-</dd>
+        <dt>Güç halkası</dt><dd id="cPow">-</dd>
+        <dt>Halka tam ölçeği</dt><dd id="cArc">-</dd>
         <dt>İşlem süresi</dt><dd id="cMs">-</dd>
       </dl>
       <button id="calOpen" type="button">Kamerayı Togg ekranına ayarla</button>
@@ -223,7 +212,7 @@ dt{color:var(--mute)}dd{margin:0;text-align:right;font-variant-numeric:tabular-n
   <div class="calBar">
     <span id="calRead"></span>
     <button id="calShot" type="button">Çek</button>
-    <button id="calSkip" type="button">İvme yok</button>
+    <button id="calSkip" type="button">Güç yok</button>
     <button id="calDone" type="button">Kaydet</button>
   </div>
 </div>

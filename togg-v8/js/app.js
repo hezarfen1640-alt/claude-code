@@ -1,15 +1,14 @@
-import { SPEC, ENGINE, estimateLoad, simulateAccel, VirtualEngine, maxTractiveForce } from './vehicle.js';
+import { SPEC, estimateLoad, simulateAccel, VirtualEngine, maxTractiveForce, resistForce, totalMass } from './vehicle.js';
 import { SpeedFusion, AxisLearner, GradeEstimator, haversine } from './fusion.js';
 import { EngineAudio } from './audio.js';
-import { CalibrationBot } from './bot.js';
-import { HizKadrani, IvmeKadrani } from './gauges.js';
+import { CalibrationBot, ArcScale } from './bot.js';
+import { HizKadrani, GucKadrani } from './gauges.js';
 import { ScreenCam } from './screencam.js';
 import { CalibrationUI } from './camui.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const now = () => performance.now() / 1000;
-const G = 9.81;
 
 // ---------- durum ----------
 const audio = new EngineAudio();
@@ -18,8 +17,12 @@ const fusion = new SpeedFusion();
 const axis = new AxisLearner();
 const grade = new GradeEstimator();
 const bot = new CalibrationBot();
-// Togg ekranındaki ivme topu: ölçeği (dış halka kaç g) ve yönü bilinmiyor, GPS'le öğrenilir
-const ballBot = new CalibrationBot({ minScale: 0.2, maxScale: 3, signed: true });
+// Togg ekranındaki GÜÇ/ŞARJ halkası: tam ölçeği bilinmiyor, sürüşte fizikten öğrenilir.
+// Ön kabul: GÜÇ yarım tur (180°) = 160 kW, ŞARJ çeyrek tur (90°) = 80 kW.
+const PMAX = SPEC.powerW;
+const REGEN_MAX = 0.5;                 // ŞARJ kadranı tam ölçeği (Pmax kesri)
+const arcPow = new ArcScale(1 / 180, { key: 'togg-v8-arc-pow' });
+const arcReg = new ArcScale(REGEN_MAX / 90, { key: 'togg-v8-arc-reg' });
 let botEpoch = axis.epoch;
 
 const S = {
@@ -47,11 +50,12 @@ const S = {
   vol: 0.8,
   pops: 0.85,
   geoId: null,
-  // kadran animasyonu (yay)
-  ball: { x: 0, y: 0, vx: 0, vy: 0 },
+  aLong: 0,               // son ileri ivme (m/s², güç ölçeği öğrenimi için)
+  imuLP: 0,               // ivmeden yükün alçak geçireni (kamera gücüyle birleştirme)
   kmhShown: 0,
+  powShown: 0,            // kadrandaki güç kesri (+ GÜÇ, − ŞARJ)
   // kamera (Togg ekranı)
-  cam: { spdT: -1e9, spd: null, ballT: -1e9, kSum: 0, kN: 0, kCam: null, learned: 0 },
+  cam: { spdT: -1e9, spd: null, powT: -1e9, pow: 0, reg: 0, load: 0, kN: 0, kCam: null, learned: 0 },
 };
 
 const stored = (key, lo, hi) => {
@@ -65,8 +69,8 @@ S.vol = stored('togg-v8-vol', 0, 1) ?? S.vol;
 S.pops = stored('togg-v8-pops', 0, 1) ?? S.pops;
 S.k = stored('togg-v8-k', 1, 1.1) ?? S.k;
 
-const spdDial = new HizKadrani($('spdDial'), { max: 9000, red: ENGINE.redline });
-const gDial = new IvmeKadrani($('gDial'));
+const spdDial = new HizKadrani($('spdDial'), { max: SPEC.topSpeedKmh });
+const powDial = new GucKadrani($('powDial'));
 
 let msgTimer = 0;
 function msg(t, err = false, hold = 7) {
@@ -188,7 +192,6 @@ function onPos(p) {
     axis.addGps(tMeas, v);
     // bot ancak ileri eksen kabaca belliyken öğrenir
     if (axis.confidence > 0.4) bot.gps(tMeas, v, c.heading);
-    if (now() - S.cam.ballT < 2) ballBot.gps(tMeas, v, c.heading);
   }
   chip('cGps', `GPS ±${Math.round(c.accuracy)}`, 'ok');
 }
@@ -227,24 +230,29 @@ const cam = new ScreenCam({
       if (Math.abs(vm - fusion.v) < 6 || !g) fusion.update(vm, 0.2, tMeas);
     }
   },
-  onBall(x, y, tMeas) {
+  onPower(powDeg, regDeg, tMeas) {
     const C = S.cam;
-    const dt = tMeas - (C.ballTm ?? tMeas);
-    C.ballTm = tMeas; C.ballT = now();
-    // ön kabul: dış halka 1 g, top hissedilen kuvvet yönünde (gazda aşağı, sağa dönüşte sola)
-    const rawF = y * G, rawL = -x * G;
-    ballBot.imu(tMeas, rawF, rawL, dt);
-    C.aF = ballBot.fwd(rawF); C.aL = ballBot.lat(rawL);
-    if (ballBot.learned && axis.confidence > 0.4) {
-      // aracın kendi ivmesi telefon sensörünü yüksek hızda düzeltir
-      bot.ref(tMeas, ballBot.fwd(rawF), ballBot.lat(rawL));
+    C.powT = now(); C.pow = powDeg; C.reg = regDeg;
+    const v = fusion.v;
+    // fizikten güç kesri (eğim dahil): halkanın ölçeğini öğretir. İvme ancak kalibre
+    // ivmeölçerden ya da taze GPS'ten geliyorsa (yoksa sabit hız sanıp yanlış öğrenir)
+    const tn = now();
+    const accelOk = (tn - S.imuT < 0.5 && axis.confidence > 0.6) || (S.gps && tn - S.gps.t < 1.5);
+    if (S.mode === 'drive' && v > 5 && accelOk) {
+      const y = ((totalMass() * SPEC.rotInertia * S.aLong + resistForce(v, grade.grade)) * v) / SPEC.driveEff / PMAX;
+      if (powDeg > 3 && regDeg < 1) arcPow.add(powDeg, y);
+      else if (regDeg > 3 && powDeg < 1) arcReg.add(regDeg, -y);
     }
+    // halkadaki güç -> motor yükü (gaz): Togg'un kendi motor gücü, ivmeden hızlı ve eğimden bağımsız
+    const frac = powDeg > 1 ? arcPow.frac(powDeg) : regDeg > 1 ? -arcReg.frac(regDeg) : 0;
+    const vv = Math.max(v, 1);
+    C.load = clamp((frac * PMAX * SPEC.driveEff) / (maxTractiveForce(vv) * vv), -1, 1.05);
   },
   onStatus(st, info) {
     thumb.classList.toggle('lock', !!(info && info.locked));
     if (st === 'off') { chip('cCam', 'CAM'); return; }
     if (info && info.speed != null) chip('cCam', `CAM ${info.speed}`, 'ok');
-    else if (info && info.ball) chip('cCam', 'CAM', 'ok');
+    else if (info && info.power) chip('cCam', 'CAM', 'ok');
     else chip('cCam', 'CAM ?', 'warn');
   },
 });
@@ -331,7 +339,6 @@ $('pops').oninput = (e) => {
 $('relearn').onclick = () => {
   axis.reset();
   bot.reset();
-  ballBot.reset();
   botEpoch = axis.epoch;
   updateBotPanel();
   msg('Yön ve kalibrasyon sıfırlandı; ilk hızlanmalarda yeniden öğrenilir.');
@@ -344,8 +351,9 @@ function updateBotPanel() {
   $('cSpd').textContent = cam.running && tn0 - C.spdT < 1.5 ? `${C.spd} km/s` : '-';
   $('cFont').textContent = `${cam.learnedCount}/10 rakam öğrenildi`;
   $('cK').textContent = C.kN >= 15 ? `kameradan +${fmt((S.k - 1) * 100, 1)} %` : 'sabit hızda öğrenilir';
-  $('cBall').textContent = !cam.running || tn0 - C.ballT > 1.5 ? '-'
-    : ballBot.learned ? `dış halka ${fmt(Math.abs(ballBot.scale), 2)} g, ${ballBot.scale < 0 ? 'ivme yönünde' : 'hissedilen yönde'}` : 'bulundu, ölçek öğreniliyor';
+  $('cPow').textContent = !cam.running || tn0 - C.powT > 1.5 ? '-'
+    : `GÜÇ ${Math.round(C.pow)}° · ŞARJ ${Math.round(C.reg)}°`;
+  $('cArc').textContent = `${arcPow.learned || arcReg.learned ? '' : 'varsayılan: '}GÜÇ ${Math.round(arcPow.fullDeg)}° · ŞARJ ${Math.round(arcReg.fullDeg * REGEN_MAX)}°`;
   $('cMs').textContent = cam.running ? `${fmt(cam.procMs, 1)} ms / kare` : '-';
   const p = bot.progress;
   $('bPct').textContent = `%${Math.round(p * 100)}`;
@@ -479,29 +487,31 @@ function tick() {
   lastT = t;
   const imuLive = t - S.imuT < 0.5;
 
-  let load = 0, kmh = 0, gx = 0, gy = 0;
+  let load = 0, kmh = 0;
   if (S.mode === 'garage') {
     const thr = S.running ? S.thr : 0;
     const a = simulateAccel(thr, S.gv);
     S.gv = Math.max(0, S.gv + a * dt);
     kmh = S.gv * 3.6;
     load = thr > 0.02 ? thr : a < -0.3 ? -0.3 : 0;
-    gy = a / G;
   } else {
-    const camBall = t - S.cam.ballT < 0.4;
-    // ivmeölçer yoksa Togg'un ivme topu, o da yoksa GPS türevi
-    if (!imuLive) fusion.predict(camBall ? S.cam.aF : S.aGps, dt, t);
+    // ivmeölçer yoksa hız türevi (kamera hızı süzgeçte) ya da GPS türevi
+    if (!imuLive) fusion.predict(S.aGps, dt, t);
     if (imuLive && isStationary(t)) fusion.zeroVelocity();
     const v = fusion.v;
-    // sensör yoksa Togg ekranındaki ivme topu, o da yoksa GPS türevi
-    const aLong = imuLive ? S.aF - fusion.b : camBall ? S.cam.aF : S.aGps;
+    const aLong = imuLive ? S.aF - fusion.b : S.aGps;
+    S.aLong = aLong;
     // ileri tahmin: süzgeç gecikmesini telafi eder (titreşimde bot kısaltır)
     const aUse = imuLive ? aLong + clamp(S.jerk, -15, 15) * bot.tune.lead : aLong;
-    load = estimateLoad(aUse, v, grade.grade);
-    if (v < 0.5 && aUse < 0.4) load = 0;
+    let imuLoad = estimateLoad(aUse, v, grade.grade);
+    if (v < 0.5 && aUse < 0.4) imuLoad = 0;
+    S.imuLP += (imuLoad - S.imuLP) * (1 - Math.exp(-dt / 0.25));
+    if (t - S.cam.powT < 0.5) {
+      // Togg'un GÜÇ/ŞARJ halkası temel; ivmeölçerin hızlı değişimi gecikmeyi kapatır
+      load = S.cam.load + (imuLive ? imuLoad - S.imuLP : 0);
+      if (v < 0.5 && S.cam.pow < 2) load = Math.min(load, 0);
+    } else load = imuLoad;
     kmh = v * 3.6 * S.k;
-    gy = aLong / G;
-    gx = imuLive ? S.aL / G : camBall ? S.cam.aL / G : 0;
   }
   if (!S.running) load = 0; // motor kapalı: gaz yemez
 
@@ -515,15 +525,11 @@ function tick() {
   S.limiter = r.limiter;
   if (S.running) audio.send({ rpm: r.rpm, load: r.load, limiter: r.limiter });
 
-  // G topu: kritik sönümlü yay (akıcı, sarsıntısız)
-  const b = S.ball, w = 11, steps = Math.max(1, Math.ceil(dt / 0.008)), h = dt / steps;
-  for (let i = 0; i < steps; i++) {
-    b.vx += (w * w * (gx - b.x) - 2 * w * b.vx) * h;
-    b.vy += (w * w * (gy - b.y) - 2 * w * b.vy) * h;
-    b.x += b.vx * h;
-    b.y += b.vy * h;
-  }
   S.kmhShown += (kmh - S.kmhShown) * (1 - Math.exp(-dt / 0.12));
+  // kadrandaki güç: motor gücü / 160 kW (ŞARJ: rejen gücü / 80 kW)
+  const vk = Math.max(S.mode === 'garage' ? S.gv : fusion.v, 1);
+  const pf = (S.load * maxTractiveForce(vk) * vk) / SPEC.driveEff / PMAX;
+  S.powShown += (clamp(pf, -REGEN_MAX, 1) - S.powShown) * (1 - Math.exp(-dt / 0.08));
 
   // durum çipleri
   if (S.mode === 'drive' && S.running) {
@@ -536,39 +542,30 @@ function tick() {
   }
   if (dlg.open && t - panelT > 0.5) { panelT = t; updateBotPanel(); }
   draw(t);
-  // test/hata ayıklama: ?debug ile iç durum konsoldan okunabilir
-if (/[?&]debug/.test(location.search)) window.__v8 = { S, cam, calUI, bot, ballBot, fusion, axis };
-
-requestAnimationFrame(tick);
+  requestAnimationFrame(tick);
 }
 
 // ---------- çizim ----------
-let lastKey = '', lastBar = '';
+let lastKey = '', lastPedal = '';
 function draw(t) {
   const flash = S.limiter && Math.floor(t * 8) % 2 === 0;
+  const power = clamp(S.powShown, 0, 1), regen = clamp(-S.powShown / REGEN_MAX, 0, 1);
   // değişen bir şey yoksa kadranları yeniden çizme (pil)
-  const key = [Math.round(S.rpm / 20), Math.round(S.kmhShown), flash, S.running, S.limiter,
-    S.ball.x.toFixed(3), S.ball.y.toFixed(3), $('spdDial').clientWidth, spdDial.size, gDial.size].join('|');
+  const key = [Math.round(S.rpm / 10), Math.round(S.kmhShown * 4), flash, S.running, S.limiter,
+    power.toFixed(3), regen.toFixed(3), Math.round(arcPow.fullDeg), spdDial.size, powDial.size, $('spdDial').clientWidth].join('|');
+  // kadranımız Togg'unkiyle aynı ölçekte dolsun (öğrenilen tam ölçek)
+  powDial.powerSpan = clamp(arcPow.fullDeg, 90, 270);
+  powDial.regenSpan = clamp(arcReg.fullDeg * REGEN_MAX, 45, 135);
   if (key !== lastKey) {
     lastKey = key;
-    spdDial.draw({ kmh: S.kmhShown, rpm: S.rpm, limiter: S.limiter, flash, on: S.running, tag: S.running ? 'D' : 'P' });
-    gDial.draw({ gx: S.ball.x, gy: S.ball.y, g: Math.hypot(S.ball.x, S.ball.y) });
+    spdDial.draw({ kmh: S.kmhShown, on: S.running });
+    powDial.draw({ power, regen, rpm: S.rpm, limiter: S.limiter, flash, on: S.running });
   }
-  const v = S.mode === 'garage' ? S.gv : fusion.v;
-  // motor mili gücü (160 kW tepe); tekerdeki güç bunun ~%97'si
-  const pk = Math.abs(S.load) * (maxTractiveForce(v) * Math.max(v, 0.5)) / SPEC.driveEff / 1000;
-  const pw = clamp(S.load, 0, 1), rg = clamp(-S.load, 0, 1);
-  const kw = Math.round(Math.min(pk, SPEC.powerW / 1000));
-  const bar = `${(pw * 82).toFixed(1)}|${(rg * 18).toFixed(1)}|${kw}|${S.load >= 0}|${S.thr.toFixed(2)}`;
-  if (bar === lastBar) return; // değişmediyse DOM'a dokunma
-  lastBar = bar;
-  $('powFill').style.width = pw * 82 + '%';
-  $('regenFill').style.width = rg * 18 + '%';
-  $('powTxt').textContent = S.load >= 0 ? `${kw} kW` : `−${kw} kW`;
-  $('pedalFill').style.width = S.thr * 100 + '%';
+  const ped = S.thr.toFixed(2);
+  if (ped !== lastPedal) { lastPedal = ped; $('pedalFill').style.width = S.thr * 100 + '%'; }
 }
 
 // test/hata ayıklama: ?debug ile iç durum konsoldan okunabilir
-if (/[?&]debug/.test(location.search)) window.__v8 = { S, cam, calUI, bot, ballBot, fusion, axis };
+if (/[?&]debug/.test(location.search)) window.__v8 = { S, cam, calUI, bot, arcPow, arcReg, fusion, axis, engine };
 
 requestAnimationFrame(tick);

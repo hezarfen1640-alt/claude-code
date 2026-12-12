@@ -137,3 +137,51 @@ export class CalibrationBot {
     return { tau: clamp(0.03 + 0.06 * v, 0.03, 0.1), lead: v > 0.6 ? 0.04 : v > 0.35 ? 0.055 : 0.07 };
   }
 }
+
+/**
+ * Togg güç halkasının ölçeği: yayın açısı (derece) -> güç (azami gücün kesri).
+ * Togg tam ölçeği yayınlamadığı için sürüşte fizikten öğrenilir:
+ *   güç kesri ≈ (m·a + dirençler) · v / verim / Pmax ≈ k · açı   (orijinden geçen, unutmalı)
+ * Ön kabul ağırlığı birkaç ölçüm kadardır; öğrenilen değer saklanır.
+ */
+export class ArcScale {
+  constructor(prior, { lo = 0.35, hi = 3, key = null } = {}) {
+    this.prior = prior;
+    this.lo = lo; this.hi = hi;
+    this.key = key;
+    this.reset(true);
+  }
+
+  reset(load = false) {
+    let k0 = this.prior, n0 = 0;
+    if (load && this.key) {
+      try {
+        const o = JSON.parse(localStorage.getItem(this.key));
+        if (o && o.k > this.prior * this.lo && o.k < this.prior * this.hi) { k0 = o.k; n0 = Math.min(o.n, 60); }
+      } catch (_) {}
+    }
+    const W = 4 * 30 * 30;          // ön kabul: 30°'lik 4 ölçüm ağırlığı
+    this.sxx = W; this.sxy = k0 * W;
+    this.n = n0;
+    this.res = 0.01;
+  }
+
+  /** x: yay açısı (derece), y: fizikten güç kesri */
+  add(x, y, lam = 0.995) {
+    if (!(x > 3) || !(y > 0.03)) return;
+    const e = y - this.k * x;
+    this.sxx = lam * this.sxx + x * x;
+    this.sxy = lam * this.sxy + x * y;
+    this.res += (e * e - this.res) * 0.05;
+    this.n++;
+    if (this.key && this.n % 25 === 0) {
+      try { localStorage.setItem(this.key, JSON.stringify({ k: this.k, n: this.n })); } catch (_) {}
+    }
+  }
+
+  get k() { return clamp(this.sxy / this.sxx, this.prior * this.lo, this.prior * this.hi); }
+  get learned() { return this.n >= 20; }
+  /** Tam güce karşılık gelen yay açısı (derece) */
+  get fullDeg() { return 1 / this.k; }
+  frac(deg) { return this.k * deg; }
+}

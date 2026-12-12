@@ -16,7 +16,11 @@ Wankel, jet + ard yakıcı); seçilen motor **canlı 3D modelde** devirle birlik
 | Wankel 2 rotor | Her rotor eksantrik mil turunda bir ateşler, uzun egzoz darbesi: "brap brap" | 9000 dev/dk, 13B |
 | Jet + ard yakıcı | 23 kanatlı fan "buzz-saw", türbin ıslığı, gaza 1-3 sn türbin gecikmesi; tam gazda ard yakıcı gürlemesi ve **ses duvarı patlaması** (N dalgası, ekranda MACH 1) | Spey 202 (ThrustSSC): LP 8393, HP 12484 dev/dk |
 
-Ateşleme aralıkları, sıraları ve devir sınırları gerçek motorlardan alındı; ses kayıt değil, sentezdir.
+Ateşleme aralıkları, sıraları ve devir sınırları gerçek motorlardan alındı; ses kayıt değil, sentezdir. Gerçek motorda her silindirin egzoz
+darbesi farklı uzunlukta manifolddan, biraz farklı şiddette gelir; bu fark (silindire göre gecikme ve
+şiddet, yanmadan yanmaya titreşim) seste yarım/tam devir düzenlerinde alt tonlar üretir ve eşit
+ateşlemeli motorları "vızıltı" olmaktan çıkarır. Jetin tonları ve gürültüsü kulağı yormayacak şekilde
+alçak-orta frekanslarda tutulur (test: ağırlık merkezi < 700 Hz).
 Motor çalışırken de değiştirilebilir (üstteki motor düğmesi ya da Ayarlar → Ses).
 Kaynaklar: [evo: V10 anatomisi](https://www.evo.co.uk/features/206394/the-anatomy-of-a-v10-audilamborghinis-final-naturally-aspirated-engine),
 [IMSA: Lamborghini V10](https://www.imsa.com/news/2020/04/16/what-audi-added-to-lamborghinis-v-10/),

@@ -573,6 +573,59 @@ const check = (name, ok, info) => {
   check('jet: ard yakıcı ve ses duvarı sesi', fin && peak <= 1 && d.jet.boomed, `tepe ${peak.toFixed(2)}, ses duvarı ${d.jet.boomed}`);
 }
 
+// ---------- ses tınısı: "arı vızıltısı" ve kulak tırmalayan tiz olmasın ----------
+{
+  const sr = 48000;
+  const spec = (x) => {
+    const N = 8192, half = N / 2, P = new Float64Array(half);
+    for (let s0 = 0; s0 + N <= x.length; s0 += N / 2) {
+      const re = new Float64Array(N), im = new Float64Array(N);
+      for (let i = 0; i < N; i++) re[i] = x[s0 + i] * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N));
+      for (let i = 1, j = 0; i < N; i++) { let b = N >> 1; for (; j & b; b >>= 1) j ^= b; j ^= b; if (i < j) { [re[i], re[j]] = [re[j], re[i]]; } }
+      for (let len = 2; len <= N; len <<= 1) {
+        const a = (-2 * Math.PI) / len;
+        for (let i = 0; i < N; i += len) for (let k = 0; k < len / 2; k++) {
+          const c = Math.cos(a * k), sn = Math.sin(a * k), u = i + k, v = u + len / 2;
+          const xr = re[v] * c - im[v] * sn, xi = re[v] * sn + im[v] * c;
+          re[v] = re[u] - xr; im[v] = im[u] - xi; re[u] += xr; im[u] += xi;
+        }
+      }
+      for (let k = 0; k < half; k++) P[k] += re[k] ** 2 + im[k] ** 2;
+    }
+    return P;
+  };
+  const df = sr / 8192;
+  const Aw = (f) => { const f2 = f * f; const r = (12194 ** 2 * f2 * f2) / ((f2 + 20.6 ** 2) * Math.sqrt((f2 + 107.7 ** 2) * (f2 + 737.9 ** 2)) * (f2 + 12194 ** 2)); return r * r; };
+  const measure = (id, rpm, load, sec, skip, fireN) => {
+    const d = new EngineDSP(sr);
+    d.set({ on: true, volume: 0.8, rpm, load, engine: id, pops: 0 });
+    d.rpm = rpm; d.on = 1; d.load = load;
+    const L = new Float32Array(sr * sec), R = new Float32Array(sr * sec);
+    for (let i = 0; i < L.length; i += 128) d.process(L.subarray(i, i + 128), R.subarray(i, i + 128));
+    const P = spec(L.subarray(sr * skip));
+    let tot = 0, cen = 0, totA = 0, hiA = 0;
+    for (let k = 1; k < P.length; k++) { const f = k * df, a = P[k] * Aw(f); tot += P[k]; cen += P[k] * f; totA += a; if (f > 2500) hiA += a; }
+    let sub = 0, fh = 0;
+    if (fireN) {
+      const cyc = rpm / 120;
+      for (let k = 1; k * cyc < 3000; k++) { const b = Math.round((k * cyc) / df); const e = P[b - 1] + P[b] + P[b + 1]; if (k % fireN === 0) fh += e; else sub += e; }
+    }
+    return { cen: cen / tot, hi: hiA / totA, sub: fireN ? sub / fh : 0 };
+  };
+  const rows = [], bad = [];
+  for (const p of ENGINES.filter((e) => e.type !== 'jet')) {
+    for (const rpm of [3500, 6000]) {
+      const m = measure(p.id, rpm, 0.8, 1.5, 0.5, p.fire.length);
+      rows.push(`${p.short}@${rpm}: ${Math.round(m.cen)} Hz, alt düzen ${m.sub.toFixed(2)}`);
+      if (m.cen > 800 || m.sub < 0.1 || m.hi > 0.25) bad.push(`${p.short}@${rpm}`);
+    }
+  }
+  check('ses tınısı: pistonlu motorlar vızıltı değil (alt düzen var, tiz değil)', bad.length === 0, `${rows.join(' · ')} ${bad.join(' ')}`);
+  const j = measure('jet', 8393, 1, 3.5, 1, 0), j2 = measure('jet', 6000, 0.6, 1.5, 0.5, 0);
+  check('ses tınısı: jet kulak tırmalamıyor', j.cen < 700 && j2.cen < 700 && j.hi < 0.3 && j2.hi < 0.3,
+    `ard yakıcıda ağırlık merkezi ${Math.round(j.cen)} Hz, 2,5 kHz üstü %${Math.round(j.hi * 100)}; %70 N1'de ${Math.round(j2.cen)} Hz, %${Math.round(j2.hi * 100)}`);
+}
+
 // ---------- elde tutulan telefon: kamera + GPS + ivmeölçer füzyonu, sarsıntı ----------
 {
   const run = (SHAKE, seed0) => {

@@ -1,6 +1,6 @@
 // node test/sim.mjs  — araç modeli, sensör füzyonu ve ses motoru testleri
 import { SPEC, simulateAccel, estimateLoad, VirtualEngine } from '../js/vehicle.js';
-import { SpeedFusion, AxisLearner } from '../js/fusion.js';
+import { SpeedFusion, AxisLearner, speedSlope } from '../js/fusion.js';
 import { EngineDSP } from '../js/engine-dsp.js';
 import { CalibrationBot, ArcScale } from '../js/bot.js';
 import { readNumber, glyphVector, glyphVariants, powerArc, pickSpeed, rankGroups, localBinary, components, digitGroups, resample, anchorFrom, dialFromAnchor, plausibleRead, relativeDial, refineCircle, toGray } from '../js/screencam.js';
@@ -403,6 +403,26 @@ const check = (name, ok, info) => {
     check('güç halkası ölçek öğrenme', Math.abs(ap.fullDeg / 240 - 1) < 0.06 && Math.abs((ar.fullDeg * 0.5) / 70 - 1) < 0.08,
       `GÜÇ tam ölçek ${ap.fullDeg.toFixed(0)}° (beklenen 240), ŞARJ ${(ar.fullDeg * 0.5).toFixed(0)}° (beklenen 70)`);
   }
+}
+
+// 4c) Kameradan okunan Togg hızıyla fren algılama (1 km/s adımlı ekran, 30 kare/sn)
+{
+  const run = (accFn, T) => {
+    const hist = [];
+    let v = 80 / 3.6, firstBrake = null, falseBrake = 0;
+    for (let t = 0; t < T; t += 1 / 30) {
+      v = Math.max(0, v + accFn(t) / 30);
+      hist.push([t, Math.round(v * 3.6) / 3.6]);         // ekrandaki tam sayı km/s
+      while (hist.length && t - hist[0][0] > 1.5) hist.shift();
+      const a = speedSlope(hist, t, 0.6);
+      if (a != null && a < -1) { if (accFn(t) < -1) firstBrake ??= t; else falseBrake++; }
+    }
+    return { firstBrake, falseBrake };
+  };
+  const brake = run((t) => (t < 3 ? 0.3 * Math.sin(t * 3) : -3), 4.5);   // seyir, sonra 3 m/s² fren
+  const soft = run((t) => 0.6 * Math.sin(t * 1.5), 8);                    // yumuşak gaz/bırakma: fren yok
+  check('kamera hızından fren algılama', brake.firstBrake != null && brake.firstBrake - 3 < 0.45 && brake.falseBrake === 0 && soft.falseBrake === 0,
+    `freni ${brake.firstBrake != null ? Math.round((brake.firstBrake - 3) * 1000) : '-'} ms'de algıladı, seyirde yanlış fren ${brake.falseBrake + soft.falseBrake}`);
 }
 
 // 5) Varsayılan gerçek patlama kütüphanesi (sounds/pops.wav + pops.json)

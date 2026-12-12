@@ -227,3 +227,21 @@ export function haversine(lat1, lon1, lat2, lon2) {
     Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(dLon / 2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(a));
 }
+
+/**
+ * Hız geçmişinden ivme (m/s²): son `win` saniyedeki noktalara doğru uydurma.
+ * hist: [[t, v]...]. Togg ekranı 1 km/s adımlı olduğu için kısa pencere gürültülü,
+ * uzun pencere gecikmeli; ~0,6 sn fren ve gazı ~0,3 sn'de yakalar.
+ */
+export function speedSlope(hist, t, win = 0.6) {
+  let n = 0, st = 0, sv = 0, stt = 0, stv = 0, t0 = Infinity;
+  for (const [ti, v] of hist) {
+    if (ti < t - win || ti > t) continue;
+    const x = ti - t;
+    n++; st += x; sv += v; stt += x * x; stv += x * v;
+    if (ti < t0) t0 = ti;
+  }
+  if (n < 3 || t - t0 < 0.3) return null;
+  const d = n * stt - st * st;
+  return d > 1e-9 ? (n * stv - st * sv) / d : null;
+}

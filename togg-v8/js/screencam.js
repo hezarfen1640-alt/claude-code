@@ -7,7 +7,7 @@
 
 const GW = 12, GH = 20;          // normalize glif boyutu
 const LEARN_KEY = 'togg-v8-glyphs';
-const REF_KEY = 'togg-v8-screenref';
+const REF_KEY = 'togg-v8-screenref2';   // GÜÇ kadranı yerleşimi (eski ivme kadranı ayarı geçersiz)
 
 // ---------------------------------------------------------------- saf fonksiyonlar
 
@@ -775,7 +775,8 @@ export class ScreenCam {
     if (!this.running) return;
     const v = this.video;
     const t = performance.now() / 1000;
-    if (t - this.lastProc >= 1 / 15 && v.videoWidth) {
+    // olabildiğince sık (en çok 30/sn): gaz ve fren gecikmesi buna bağlı; yavaş telefonda seyrekleşir
+    if (t - this.lastProc >= Math.max(1 / 30, (this.procMs * 2) / 1000) && v.videoWidth) {
       this.lastProc = t;
       const t0 = performance.now();
       try { this.process(t); } catch (e) { console.warn(e); }
@@ -913,7 +914,16 @@ export class ScreenCam {
       if (p && a.battery != null) p.battery = a.battery / 100;
       this.last.power = p ? { ...p, t } : null;
       if (p) this.onPower(p.power, p.regen, tMeas, p.battery);
-    } else this.pending = null;
+    } else {
+      this.pending = null;
+      // rakam bu karede okunamadı (bulanık, parlama) ama kilit taze: halkayı son yerden oku,
+      // gaz/fren takibi kesilmesin
+      if (this.lock && t - this.lock.t < 0.3 && this.ref && this.ref.g) {
+        const p = this.readPower(this.video, this.lock);
+        this.last.power = p ? { ...p, t } : this.last.power;
+        if (p) this.onPower(p.power, p.regen, tMeas, null);
+      }
+    }
     const sOk = this.last.speed && t - this.last.speed.t < 1;
     const pOk = this.last.power && t - this.last.power.t < 1;
     this.onStatus(sOk || pOk ? 'ok' : 'search', { speed: sOk ? this.last.speed.value : null, power: pOk, locked: this.locked });

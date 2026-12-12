@@ -1,5 +1,5 @@
 import { SPEC, estimateLoad, simulateAccel, VirtualEngine, maxTractiveForce, resistForce, totalMass } from './vehicle.js';
-import { SpeedFusion, AxisLearner, GradeEstimator, haversine } from './fusion.js';
+import { SpeedFusion, AxisLearner, GradeEstimator, haversine, speedSlope } from './fusion.js';
 import { EngineAudio } from './audio.js';
 import { CalibrationBot, ArcScale } from './bot.js';
 import { HizKadrani, GucKadrani } from './gauges.js';
@@ -55,7 +55,7 @@ const S = {
   kmhShown: 0,
   powShown: 0,            // kadrandaki güç kesri (+ GÜÇ, − ŞARJ)
   // kamera (Togg ekranı)
-  cam: { spdT: -1e9, spd: null, powT: -1e9, pow: 0, reg: 0, bat: null, load: 0, kN: 0, kCam: null, learned: 0 },
+  cam: { spdT: -1e9, spd: null, powT: -1e9, pow: 0, reg: 0, bat: null, load: 0, hist: [], acc: 0, accT: -1e9, kN: 0, kCam: null, learned: 0 },
 };
 
 const stored = (key, lo, hi) => {
@@ -135,7 +135,8 @@ function onMotion(e) {
   const rawL = axis.lateralAccel(lin);
   bot.imu(t, rawF, rawL, dt);
   const af = bot.fwd(rawF);                 // bot düzeltmeli ileri ivme
-  if (S.mode === 'drive') fusion.predict(af, dt, t);
+  // ileri ekseni öğrenilmemiş (ya da telefon elde, kamerayla) sensör hızı bozar: kullanma
+  if (S.mode === 'drive' && axis.confidence >= 0.6) fusion.predict(af, dt, t);
   // titreşime göre ayarlanan alçak geçiren (bot.tune)
   const kf = dt > 0 ? 1 - Math.exp(-dt / bot.tune.tau) : 1;
   S.aF += (af - S.aF) * kf;
@@ -228,6 +229,11 @@ const cam = new ScreenCam({
     if (S.mode === 'drive') {
       const vm = D / 3.6 / S.k;
       if (Math.abs(vm - fusion.v) < 6 || !g) fusion.update(vm, 0.2, tMeas);
+      // Togg hızının değişiminden ivme: telefon elde sallansa da aracın kendi ivmesi
+      C.hist.push([tMeas, vm]);
+      while (C.hist.length && tMeas - C.hist[0][0] > 1.5) C.hist.shift();
+      const a = speedSlope(C.hist, tMeas, 0.6);
+      if (a != null) { C.acc = clamp(a, -10, 8); C.accT = now(); }
     }
   },
   onPower(powDeg, regDeg, tMeas, battery) {
@@ -239,7 +245,7 @@ const cam = new ScreenCam({
     // fizikten güç kesri (eğim dahil): halkanın ölçeğini öğretir. İvme ancak kalibre
     // ivmeölçerden ya da taze GPS'ten geliyorsa (yoksa sabit hız sanıp yanlış öğrenir)
     const tn = now();
-    const accelOk = (tn - S.imuT < 0.5 && axis.confidence > 0.6) || (S.gps && tn - S.gps.t < 1.5);
+    const accelOk = (tn - S.imuT < 0.5 && axis.confidence > 0.6) || (S.gps && tn - S.gps.t < 1.5) || tn - C.accT < 0.5;
     if (S.mode === 'drive' && v > 5 && accelOk) {
       const y = ((totalMass() * SPEC.rotInertia * S.aLong + resistForce(v, grade.grade)) * v) / SPEC.driveEff / PMAX;
       if (powDeg > 3 && regDeg < 1) arcPow.add(powDeg, y);
@@ -253,9 +259,16 @@ const cam = new ScreenCam({
   onStatus(st, info) {
     thumb.classList.toggle('lock', !!(info && info.locked));
     if (st === 'off') { chip('cCam', 'CAM'); return; }
-    if (info && info.speed != null) chip('cCam', `CAM ${info.speed}`, 'ok');
+    // yeşil: hız ve güç halkası okunuyor; sarı: halka okunamıyor (gaz/fren yalnız hızdan)
+    if (info && info.speed != null) chip('cCam', `CAM ${info.speed}`, info.power ? 'ok' : 'warn');
     else if (info && info.power) chip('cCam', 'CAM', 'ok');
     else chip('cCam', 'CAM ?', 'warn');
+    S.cam.noRing = info && info.speed != null && !info.power ? (S.cam.noRing || 0) + 1 : 0;
+    if (S.cam.noRing > 30 && !S.cam.ringWarned && cam.running) {
+      S.cam.ringWarned = true;
+      msg(cam.ref && cam.ref.g ? 'Kamera hızı okuyor ama GÜÇ/ŞARJ halkasını bulamıyor: iki kadran da kadrajda olsun ya da kamerayı yeniden ayarla.'
+        : 'Kamera ayarında güç kadranı işaretlenmedi: gaz/fren yalnız hız değişiminden. Ayarlardan kamerayı yeniden ayarla.', true, 10);
+    }
   },
 });
 // vizör: kamera açıkken küçük canlı görüntü (yeşil çerçeve = Togg ekranına kilitli)
@@ -497,22 +510,29 @@ function tick() {
     kmh = S.gv * 3.6;
     load = thr > 0.02 ? thr : a < -0.3 ? -0.3 : 0;
   } else {
-    // ivmeölçer yoksa hız türevi (kamera hızı süzgeçte) ya da GPS türevi
-    if (!imuLive) fusion.predict(S.aGps, dt, t);
-    if (imuLive && isStationary(t)) fusion.zeroVelocity();
+    // ivmeölçer ancak ileri ekseni öğrenildiyse (telefon tutucuda, GPS'le) güvenilir. Telefon
+    // elde ve kamera Togg'a tutuluyorsa el hareketi "gaz/fren" sanılır: o zaman Togg'un
+    // kendi hızının değişimi (kamera), o da yoksa GPS türevi kullanılır.
+    const imuOk = imuLive && axis.confidence >= 0.6;
+    const camAcc = t - S.cam.accT < 0.5 ? S.cam.acc : null;
+    if (!imuOk) fusion.predict(camAcc ?? S.aGps, dt, t);
+    if (imuOk && isStationary(t)) fusion.zeroVelocity();
     const v = fusion.v;
-    const aLong = imuLive ? S.aF - fusion.b : S.aGps;
+    const aLong = imuOk ? S.aF - fusion.b : camAcc ?? S.aGps;
     S.aLong = aLong;
     // ileri tahmin: süzgeç gecikmesini telafi eder (titreşimde bot kısaltır)
-    const aUse = imuLive ? aLong + clamp(S.jerk, -15, 15) * bot.tune.lead : aLong;
-    let imuLoad = estimateLoad(aUse, v, grade.grade);
-    if (v < 0.5 && aUse < 0.4) imuLoad = 0;
-    S.imuLP += (imuLoad - S.imuLP) * (1 - Math.exp(-dt / 0.25));
-    if (t - S.cam.powT < 0.5) {
-      // Togg'un GÜÇ/ŞARJ halkası temel; ivmeölçerin hızlı değişimi gecikmeyi kapatır
-      load = S.cam.load + (imuLive ? imuLoad - S.imuLP : 0);
+    const aUse = imuOk ? aLong + clamp(S.jerk, -15, 15) * bot.tune.lead : aLong;
+    let accLoad = estimateLoad(aUse, v, grade.grade);
+    if (v < 0.5 && aUse < 0.4) accLoad = 0;
+    S.imuLP += (accLoad - S.imuLP) * (1 - Math.exp(-dt / 0.25));
+    if (t - S.cam.powT < 0.4) {
+      // Togg'un GÜÇ/ŞARJ halkası: aracın kendi motor gücü. Sensör yalnız tutucudaysa ve
+      // sınırlı olarak hızlı değişimi ekler.
+      load = S.cam.load + (imuOk ? clamp(accLoad - S.imuLP, -0.3, 0.3) : 0);
       if (v < 0.5 && S.cam.pow < 2) load = Math.min(load, 0);
-    } else load = imuLoad;
+    } else load = accLoad;
+    // açık fren (Togg hızı belirgin düşüyor): halka okunmasa ya da gecikse de asla gaz yok
+    if (camAcc != null && camAcc < -1 && load > 0) load = Math.min(0, estimateLoad(camAcc, v, grade.grade));
     kmh = v * 3.6 * S.k;
   }
   if (!S.running) load = 0; // motor kapalı: gaz yemez

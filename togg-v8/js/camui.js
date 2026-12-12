@@ -41,7 +41,7 @@ export class CalibrationUI {
     this.mark = { box: null, dial: null };
     this.el.hidden = false;
     this.view.insertBefore(this.cam.video, this.cv);
-    this.setStep(this.cam.ref ? 'live' : 'aim');
+    this.setStep('aim');   // her açılışta yeniden ayar; bitince ekran kendiliğinden kapanır
     const loop = () => { this.draw(); this.raf = requestAnimationFrame(loop); };
     this.raf = requestAnimationFrame(loop);
   }
@@ -92,7 +92,8 @@ export class CalibrationUI {
     this.cam.ref = r.ref;
     this.cam.lock = null;
     this.frozen = null;
-    this.setStep('live');
+    // ayar tamam: kaydet ve ana ekrana dön (kilit durumu küçük vizörde görünür)
+    this.close(true);
   }
 
   /** Ekran noktası -> kaynak pikseli (object-fit: contain hesabı) */

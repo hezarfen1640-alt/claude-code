@@ -284,7 +284,7 @@ const calUI = new CalibrationUI(cam, {
   onClose(saved) {
     if (!cam.calibrated) stopCam();
     placeVideo();
-    if (saved) msg('Kamera ayarlandı. Telefonu istediğin gibi tutabilirsin; rakamı gördüğünde kilitlenir.');
+    if (saved) msg('Kamera ayarlandı. Telefonu istediğin gibi tut: rakamı görünce kilitlenir, sol üstteki vizör yeşil olur.');
   },
   onMessage: (t) => msg(t, true),
 });

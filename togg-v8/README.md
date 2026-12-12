@@ -39,7 +39,7 @@ Açtıktan sonra "Ana ekrana ekle" ile tam ekran uygulama gibi kullanılır.
    Telefonu tutucuda çevirirsen "yeniden öğren"e bas (büyük dönüşleri bot kendisi de fark eder).
 5. İsteğe bağlı **kamera** (üstteki kamera düğmesi). Bir kez ayarlanır: Togg ekranını kadraja alıp
    **Çek**, donmuş fotoğrafta soldaki hız rakamlarının üzerine kutu çiz, sağdaki batarya % / GÜÇ kadranının
-   ortasına ve en dış halkasına dokun, canlı kontrolden sonra **Kaydet**. Sonra telefonu istediğin gibi tut, yaklaştır,
+   ortasına ve en dış halkasına dokun; ayar kaydedilir ve ekran kendiliğinden kapanır. Sonra telefonu istediğin gibi tut, yaklaştır,
    uzaklaştır: hız rakamını gördüğü anda kilitlenir (sol üstteki küçük vizör yeşil olur).
 6. **Garaj** modu: araç dururken sesi denemek için. Motoru çalıştır, pedala basılı tut, sağa kaydırdıkça gaz artar.
 

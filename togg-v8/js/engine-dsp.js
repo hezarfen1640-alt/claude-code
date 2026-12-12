@@ -1,3 +1,8 @@
+// Gerçek zamanlı motor/egzoz sentezi (seçilebilir motorlar, bkz. engines.js).
+// Pistonlu motorlar için aşağıdaki V8 açıklaması genel yapıyı anlatır; her motor kendi
+// ateşleme aralıkları, bank dizisi, boru ve gövde rezonanslarıyla aynı yoldan geçer.
+// Jet motoru ayrı bir sentezdir (türbin tonları, jet gürültüsü, ard yakıcı, ses duvarı).
+//
 // Gerçek zamanlı crossplane V8 egzoz sentezi.
 // - 720° krank çevrimi, 90° eşit ateşleme, ateşleme sırası 1-8-7-2-6-5-4-3
 //   (sol/sağ bank dizisi L R L R R L R L) -> bank başına düzensiz 180/270/180/90°
@@ -5,6 +10,8 @@
 // - Her bank kendi manifold/boru rezonansından geçer, X-pipe'ta karışır.
 // - Rölantide kam "lope" düzensizliği, yükle açılan susturucu, rasp gürültüsü,
 //   gaz kesince patlamalar, 185 km/s'de kesiciye dayanma.
+
+import { ENGINES, engineById } from './engines.js';
 
 const TAU = Math.PI * 2;
 
@@ -74,9 +81,6 @@ class Pipe {
   }
 }
 
-const BANK = [0, 1, 0, 1, 1, 0, 1, 0]; // 1-8-7-2-6-5-4-3: tek no sol bank
-const CYL = [1.0, 0.94, 1.05, 0.97, 1.03, 0.95, 1.04, 0.98]; // silindir farkları
-const PULSE_DEG = 170; // egzoz darbesi uzunluğu (krank derecesi)
 
 export class EngineDSP {
   constructor(sr) {
@@ -88,19 +92,14 @@ export class EngineDSP {
     this.on = 0; this.onT = 0; // çalıştır/durdur yumuşak geçiş
 
     this.deg = 0; this.next = 0; this.cyl = 0;
-    // her bank için en fazla 4 eşzamanlı darbe
-    this.pPh = [new Float32Array(4).fill(2), new Float32Array(4).fill(2)];
-    this.pAmp = [new Float32Array(4), new Float32Array(4)];
-
+    // her bank için en fazla 6 eşzamanlı darbe
+    this.pPh = [new Float32Array(6).fill(2), new Float32Array(6).fill(2)];
+    this.pAmp = [new Float32Array(6), new Float32Array(6)];
     this.dc = [new Biquad().highpass(sr, 22, 0.7), new Biquad().highpass(sr, 22, 0.7)];
-    this.pipe = [new Pipe(sr, 0.0098, -0.5, 0.55), new Pipe(sr, 0.0113, -0.5, 0.5)];
-    this.head = [new Pipe(sr, 0.0021, -0.35, 0.7), new Pipe(sr, 0.0026, -0.35, 0.7)];
-    this.body1 = new Biquad().peak(sr, 115, 1.1, 7);
-    this.body2 = new Biquad().peak(sr, 380, 1.4, 4);
-    this.body3 = new Biquad().peak(sr, 1250, 1.2, 2.5);
     this.muff = new SVF();
     this.muffR = new SVF();
-    this.rasp = new Biquad().bandpass(sr, 2100, 0.8);
+    this.jet = null;
+    this.setEngine(ENGINES[0]);
     // patlama yolu: egzozda yanan yakıt -> tek basınç darbesi + kısa boru çınlaması
     this.popPipe = new Pipe(sr, 0.0064, -0.55, 0.55);
     this.popLp = new SVF();
@@ -133,7 +132,24 @@ export class EngineDSP {
     this.env = 0;
   }
 
+  /** Motor profilini kur (boru, gövde, ateşleme dizisi) */
+  setEngine(prof) {
+    const sr = this.sr;
+    this.prof = prof;
+    this.cyl = 0; this.next = this.deg;
+    for (const a of this.pPh) a.fill(2);
+    if (prof.type === 'jet') { this.jet = new JetVoice(sr, prof); return; }
+    this.jet = null;
+    this.head = prof.heads.map(([d, fb, dm]) => new Pipe(sr, d, fb, dm));
+    this.pipe = prof.pipes.map(([d, fb, dm]) => new Pipe(sr, d, fb, dm));
+    this.body = prof.body.map(([f, q, db]) => new Biquad().peak(sr, f, q, db));
+    this.rasp = new Biquad().bandpass(sr, prof.raspHz, 0.8);
+    this.pulseDeg = prof.pulse;
+    this.attack = prof.attack;
+  }
+
   set(p) {
+    if (p.engine != null && p.engine !== this.prof.id) this.setEngine(engineById(p.engine));
     if (p.rpm != null) this.rpmT = p.rpm;
     if (p.load != null) this.loadT = Math.max(0, Math.min(1, p.load));
     if (p.limiter != null) this.limiterT = !!p.limiter;
@@ -148,19 +164,21 @@ export class EngineDSP {
       this.popLevel = Math.max(0, Math.min(1, p.pops));
       this.popDur = 2 + 2 * this.popLevel;
     }
+    if (p.boom && this.jet) this.jet.sonicBoom();
   }
 
   fire() {
+    const P = this.prof;
     const c = this.cyl;
-    this.cyl = (c + 1) & 7;
-    const b = BANK[c];
+    this.cyl = (c + 1) % P.fire.length;
+    const b = P.bank[c];
     // kam lope: rölantide belirgin düzensizlik
-    const lopeAmt = 0.22 * Math.max(0, 1 - (this.rpm - 800) / 2600);
-    let amp = CYL[c] * (1 + lopeAmt * (Math.random() * 2 - 1)) * (0.3 + 0.7 * this.load);
+    const lopeAmt = P.lope * Math.max(0, 1 - (this.rpm - P.idle) / 2600);
+    let amp = P.amp[c] * (1 + lopeAmt * (Math.random() * 2 - 1)) * (0.3 + 0.7 * this.load);
     amp *= 1 + 0.04 * (Math.random() * 2 - 1);
 
     const gapS = this.popGap / this.sr;
-    const L = this.popLevel;
+    const L = Math.min(1, this.popLevel * P.pops);
     if (this.cut) {
       // kesicide ateşleme kesik; ralli gibi kesici patlamaları
       amp *= 0.06;
@@ -175,7 +193,7 @@ export class EngineDSP {
       } else {
         // patlama/sn (gerçek kayıtların kendi kuyruğu olduğu için biraz daha seyrek)
         const rate = L * (6 + 18 * frac) * Math.min(1, (this.rpm - 1500) / 1500) * (this.samples.length ? 0.6 : 1);
-        const firingHz = (this.rpm / 60) * 4;
+        const firingHz = ((this.rpm / 60) * P.fire.length) / 2;
         if (gapS > (this.samples.length ? 0.05 : 0.03) && Math.random() < rate / firingHz) {
           this.popShot(L);
           // seri: 2-4 patlama art arda (ra-ta-ta)
@@ -186,7 +204,7 @@ export class EngineDSP {
 
     const ph = this.pPh[b], pa = this.pAmp[b];
     let slot = 0, oldest = -1;
-    for (let i = 0; i < 4; i++) if (ph[i] > oldest) { oldest = ph[i]; slot = i; }
+    for (let i = 0; i < 6; i++) if (ph[i] > oldest) { oldest = ph[i]; slot = i; }
     ph[slot] = 0;
     pa[slot] = amp;
   }
@@ -229,12 +247,13 @@ export class EngineDSP {
 
   bankSample(b, dPh) {
     const ph = this.pPh[b], pa = this.pAmp[b];
+    const at = this.attack;
     let s = 0;
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 6; i++) {
       const x = ph[i];
       if (x < 1) {
         // keskin açılış (blowdown) + üstel sönüm
-        const v = x < 0.09 ? Math.sin((x / 0.09) * (Math.PI / 2)) : Math.exp(-(x - 0.09) * 4.2) * (1 - x * x);
+        const v = x < at ? Math.sin((x / at) * (Math.PI / 2)) : Math.exp(-(x - at) * 4.2) * (1 - x * x);
         s += v * pa[i];
         ph[i] = x + dPh;
       }
@@ -243,7 +262,8 @@ export class EngineDSP {
   }
 
   process(outL, outR) {
-    const n = outL.length, sr = this.sr;
+    if (this.jet) return this.processJet(outL, outR);
+    const n = outL.length, sr = this.sr, P = this.prof;
     for (let i = 0; i < n; i++) {
       this.rpm += (this.rpmT - this.rpm) * this.kSmooth;
       this.load += (this.loadT - this.load) * this.kLoad;
@@ -253,7 +273,7 @@ export class EngineDSP {
       // kesici: ~13 Hz ateşleme kesme + devir testere dişi
       let rpm = this.rpm;
       if (this.limiterT) {
-        this.limPh += 13 / sr;
+        this.limPh += P.limHz / sr;
         if (this.limPh >= 1) this.limPh -= 1;
         this.cut = this.limPh < 0.42;
         rpm -= 220 * this.limPh;
@@ -270,34 +290,33 @@ export class EngineDSP {
       const dDeg = (rpm * 6) / sr;
       this.deg += dDeg;
       while (this.deg >= this.next) {
+        const c = this.cyl;
         this.fire();
-        this.next += 90;
+        this.next += P.fire[c];
       }
       if (this.deg > 7200) { this.deg -= 7200; this.next -= 7200; }
 
       // modülasyonlar (her 32 örnekte)
       if ((this.ctr++ & 31) === 0) {
-        const fc = 650 + 4200 * Math.pow(this.load, 0.8) + 0.45 * this.rpm;
+        const fc = P.muff + P.muffLoad * Math.pow(this.load, 0.8) + 0.45 * this.rpm;
         this.muff.set(sr, fc, 0.85);
         this.muffR.set(sr, fc * 0.92, 0.85);
       }
 
-      const dPh = dDeg / PULSE_DEG;
-      const rpmN = Math.max(0, (this.rpm - 800) / 7200);
+      const dPh = dDeg / this.pulseDeg;
+      const rpmN = Math.max(0, (this.rpm - P.idle) / (P.redline - P.idle));
       const y0 = this.pipe[0].run(this.head[0].run(this.dc[0].run(this.bankSample(0, dPh))));
       const y1 = this.pipe[1].run(this.head[1].run(this.dc[1].run(this.bankSample(1, dPh))));
       const e = Math.abs(y0) + Math.abs(y1);
       this.env += (e - this.env) * 0.02;
 
       // X-pipe karışımı + gövde rezonansları
-      let mid = y0 * 0.55 + y1 * 0.45;
-      mid = this.body1.run(mid);
-      mid = this.body2.run(mid);
-      mid = this.body3.run(mid);
+      let mid = y0 * P.xmix + y1 * (1 - P.xmix);
+      for (const bq of this.body) mid = bq.run(mid);
 
       // rasp: darbe zarfıyla modüle edilmiş gürültü
       const nz = (Math.random() * 2 - 1) * this.env;
-      mid += this.rasp.run(nz) * (0.12 + 0.55 * this.load) * (0.25 + rpmN);
+      mid += this.rasp.run(nz) * (0.12 + 0.55 * this.load) * (0.25 + rpmN) * P.rasp;
 
       // patlama: darbe boru rezonansından geçip egzoz sesine karışır
       this.popGap++;
@@ -314,7 +333,7 @@ export class EngineDSP {
       }
 
       // doygunluk (yükle artar)
-      const drive = 1.2 + 2.6 * this.load + 0.6 * rpmN;
+      const drive = (1.2 + 2.6 * this.load + 0.6 * rpmN) * P.drive;
       const sat = Math.tanh(mid * drive * 0.9) / Math.tanh(drive * 0.9);
 
       const side = (y0 - y1) * 0.12;
@@ -333,9 +352,123 @@ export class EngineDSP {
       l = this.outHp.run(l);
       r = this.outHpR.run(r);
 
-      const g = 0.62 * this.vol * this.on;
+      const g = 0.62 * this.vol * this.on * P.gain;
       outL[i] = Math.tanh(l * g * 1.1);
       if (outR) outR[i] = Math.tanh(r * g * 1.1);
     }
+  }
+
+  processJet(outL, outR) {
+    const n = outL.length, J = this.jet;
+    for (let i = 0; i < n; i++) {
+      this.rpm += (this.rpmT - this.rpm) * this.kSmooth;
+      this.load += (this.loadT - this.load) * this.kLoad;
+      this.vol += (this.volT - this.vol) * this.kVol;
+      this.on += (this.onT - this.on) * this.kOn;
+      const [l, r] = J.sample(this.rpm, this.load, this.on);
+      const g = 0.55 * this.vol * this.on;
+      outL[i] = Math.tanh(l * g);
+      if (outR) outR[i] = Math.tanh(r * g);
+    }
+  }
+}
+
+/**
+ * Ard yakıcılı turbofan. N1 (alçak basınç mili) devri ses motorunun "rpm"idir.
+ * - fan kanat geçiş tonu (N1/60 × kanat) ve uç hızı sesüstüne çıkınca mil katlarında
+ *   "buzz-saw" tonları; yüksek basınç kompresör ıslığı
+ * - jet gürültüsü: hızla (N1) hem şiddeti hem parlaklığı artan geniş bant
+ * - ard yakıcı: derin, titreşen gürleme + seyrek "çıtırtı" darbeleri; yanınca "vuump"
+ * - ses duvarı: çift N dalgası (pruva ve kuyruk şoku)
+ */
+class JetVoice {
+  constructor(sr, prof) {
+    this.sr = sr; this.p = prof;
+    this.ph = new Float64Array(8);
+    this.roarL = new SVF(); this.roarR = new SVF();
+    this.rumble = new SVF(); this.rumble.set(sr, 140, 0.8);
+    this.rumbleR = new SVF(); this.rumbleR.set(sr, 120, 0.8);
+    this.crackBp = new Biquad().bandpass(sr, 1800, 0.7);
+    this.hiss = new Biquad().highpass(sr, 4500, 0.7);
+    this.boomLp = new SVF(); this.boomLp.set(sr, 900, 0.7);
+    this.whoompLp = new SVF(); this.whoompLp.set(sr, 260, 0.9);
+    this.ab = 0; this.abOn = false; this.abT = 0; this.boomed = false;
+    this.flutter = 0; this.flT = 0;
+    this.crackEnv = 0; this.whoomp = 0;
+    this.boomT = -1;  // sn: N dalgası zamanı
+    this.ctr = 0;
+    this.kAb = 1 - Math.exp(-1 / (sr * 0.25));
+  }
+
+  sonicBoom() { this.boomT = 0; }
+
+  sample(rpm, load, on) {
+    const sr = this.sr, p = this.p;
+    const n1 = Math.max(0, rpm / p.redline);
+    // ard yakıcı: gaz son %15'te
+    const want = load > 0.85 && n1 > 0.9 && on > 0.5;
+    if (want && !this.abOn) { this.abOn = true; this.whoomp = 1; this.abT = 0; }
+    if (!want && this.abOn && load < 0.75) { this.abOn = false; this.boomed = false; }
+    this.ab += ((this.abOn ? 1 : 0) - this.ab) * this.kAb;
+    if (this.abOn) {
+      this.abT += 1 / sr;
+      // tam ard yakıcıda ~1,8 sn sonra ses duvarı
+      if (!this.boomed && this.abT > 1.8) { this.boomed = true; this.boomT = 0; }
+    }
+    if ((this.ctr++ & 31) === 0) {
+      const fc = 250 + 5200 * n1 * n1 + 2500 * this.ab;
+      this.roarL.set(sr, fc, 0.6); this.roarR.set(sr, fc * 0.93, 0.6);
+    }
+    // tonlar
+    const shaftHz = (n1 * p.redline) / 60;
+    const bpf = shaftHz * p.blades;
+    const hpHz = ((0.62 + 0.38 * n1) * p.hpMax) / 60 * 31;
+    const ph = this.ph;
+    ph[0] = (ph[0] + bpf / sr) % 1;
+    ph[1] = (ph[1] + (2 * bpf) / sr) % 1;
+    ph[2] = (ph[2] + hpHz / sr) % 1;
+    let tone = Math.sin(TAU * ph[0]) * 0.16 + Math.sin(TAU * ph[1]) * 0.05 + Math.sin(TAU * ph[2]) * 0.07 * (0.4 + 0.6 * n1);
+    // buzz-saw: uç hızı sesüstü (N1 > %80): mil frekansının katları, testere dişi
+    const bz = Math.max(0, (n1 - 0.8) / 0.2);
+    if (bz > 0) {
+      ph[3] = (ph[3] + shaftHz / sr) % 1;
+      const saw = 2 * ph[3] - 1;
+      tone += (saw - Math.sin(TAU * ph[3]) * 0.6) * 0.09 * bz;
+    }
+    // jet gürültüsü (gürültü gücü ~ hızın yüksek kuvveti)
+    const nl = Math.random() * 2 - 1, nr = Math.random() * 2 - 1;
+    const roarAmp = 0.08 + 0.9 * Math.pow(n1, 3) + 0.5 * this.ab;
+    let l = this.roarL.lp(nl) * roarAmp + this.hiss.run(nl) * 0.05 * n1;
+    let r = this.roarR.lp(nr) * roarAmp;
+    // ard yakıcı: titreşen derin gürleme + çıtırtı
+    if (this.ab > 0.01) {
+      this.flT -= 1 / sr;
+      if (this.flT <= 0) { this.flT = 0.05 + Math.random() * 0.1; this.flutterT = 0.6 + Math.random() * 0.4; }
+      this.flutter += ((this.flutterT || 1) - this.flutter) * 0.002;
+      const rb = this.rumble.lp(nl * 3) * this.ab * this.flutter * 2.4;
+      const rbR = this.rumbleR.lp(nr * 3) * this.ab * this.flutter * 2.4;
+      l += rb; r += rbR;
+      if (Math.random() < (90 * this.ab) / sr) this.crackEnv = 0.6 + 0.6 * Math.random();
+      const cr = this.crackBp.run(nl) * this.crackEnv;
+      this.crackEnv *= 0.9965;
+      l += cr * 1.4; r += cr * 1.1;
+    }
+    // ard yakıcı tutuşması: "vuump"
+    if (this.whoomp > 1e-3) {
+      const w = this.whoompLp.lp(nl * 4 + Math.sin(TAU * 48 * (1 - this.whoomp)) * 2) * this.whoomp * 1.8;
+      l += w; r += w;
+      this.whoomp *= 1 - 1 / (sr * 0.35);
+    }
+    // ses duvarı: iki N dalgası (0,12 sn ara), her biri ~90 ms
+    if (this.boomT >= 0) {
+      const t = this.boomT;
+      const N = (u) => (u >= 0 && u < 0.09 ? 1 - (2 * u) / 0.09 : 0);
+      const b = this.boomLp.lp(N(t) + N(t - 0.12) * 0.9) * 2.6;
+      l += b; r += b;
+      this.boomT += 1 / sr;
+      if (this.boomT > 0.5) this.boomT = -1;
+    }
+    const idleMix = 0.35 + 0.65 * Math.min(1, n1 / 0.4);
+    return [(l + tone) * idleMix, (r + tone * 0.95) * idleMix];
   }
 }

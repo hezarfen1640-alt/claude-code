@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<!-- Rakam ağı eğitim verisi üretici (tools/train_digits.mjs tarayıcıda çalıştırır).
+     Uygulamanın kendi okuma yolunu (segmentDigits + glyphVector) kullanır: ağ, telefonda
+     göreceği glif vektörlerinin aynısıyla eğitilir. Örnekler: çok sayıda yazı tipiyle
+     çizilmiş sayılar + gerçek Togg ekranı kırpımları; eğim, ölçek, odak bulanıklığı,
+     el sarsıntısı (hareket bulanıklığı), düşük çözünürlük, gürültü, parlama. Ret sınıfı
+     (10): "km/s", "%", harfler, yay parçaları gibi rakam olmayan şekiller. -->
+<meta charset="utf-8">
+<body>
+<script type="module">
+import { segmentDigits, glyphVector, toGray, readNumber, localBinary, components, digitGroups } from '../js/screencam.js';
+
+const FONTS = [
+  ['Inter', [300, 400, 500, 600, 700, 800]], ['Inter Display', [400, 600, 800]], ['DejaVu Sans', [400, 700]],
+  ['Liberation Sans', [400, 700]], ['FreeSans', [400, 700]], ['Carlito', [400, 700]], ['JetBrains Mono', [400, 700]],
+  ['Liberation Mono', [400]], ['DejaVu Sans Mono', [400]], ['IPAGothic', [400]], ['WenQuanYi Zen Hei', [400]], ['Loma', [400]],
+  ['SEG7', [400]], ['SEG7', [700]],                  // köşeli/7 parçalı dijital rakamlar
+];
+const SEG = { 0: 'abcdef', 1: 'bc', 2: 'abged', 3: 'abgcd', 4: 'fgbc', 5: 'afgcd', 6: 'afgedc', 7: 'abc', 8: 'abcdefg', 9: 'abcdfg' };
+const SEGS = { a: [0, 0, 1, 0], b: [1, 0, 1, 0.5], c: [1, 0.5, 1, 1], d: [0, 1, 1, 1], e: [0, 0.5, 0, 1], f: [0, 0, 0, 0.5], g: [0, 0.5, 1, 0.5] };
+/** 7 parçalı rakam dizisi; dönüş {width, box} */
+function drawSeg(text, x0, base, fs, wgt) {
+  const h = fs * 0.72, w = h * R(0.45, 0.62), th = h * (wgt > 500 ? R(0.1, 0.16) : R(0.06, 0.1)), gap = th * 2 + h * R(0.08, 0.2);
+  let x = x0;
+  for (const ch of text) {
+    const d = +ch, ww = d === 1 ? 0 : w;
+    for (const k of SEG[d]) {
+      const [a, b, c, e] = SEGS[k];
+      const X0 = x + (d === 1 ? 0 : a * ww), X1 = x + (d === 1 ? 0 : c * ww), Y0 = base - h + b * h, Y1 = base - h + e * h;
+      cx.fillRect(Math.min(X0, X1) - th / 2, Math.min(Y0, Y1) - th / 2, Math.abs(X1 - X0) + th, Math.abs(Y1 - Y0) + th);
+    }
+    x += ww + gap;
+  }
+  return { width: x - x0 - gap, box: { x0: x0 - th / 2, x1: x - gap + th / 2, y0: base - h - th / 2, y1: base + th / 2 } };
+}
+const NEG = ['km/s', 'km/h', '%', 's', 'k', 'm', '/', 'A', 'R', 'J', 'U', 'C', 'E', 'F', 'H', 'K', 'M', 'N', 'P', 'T', 'V', 'W', 'X', 'Y',
+  'a', 'c', 'e', 'h', 'n', 'r', 'u', 'v', 'w', 'x', 'y', 'GÜÇ', 'ŞARJ', 'BATARYA', 'Ü', 'Ç', '+', '-', '#', '*', '<', '>', '=', 'ÇAR', 'KM', 'RPM'];
+
+let seed = 12345;
+const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+const R = (a, b) => a + (b - a) * rnd();
+const pick = (l) => l[Math.floor(rnd() * l.length)];
+const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
+
+const cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
+const tmp = document.createElement('canvas'), tx = tmp.getContext('2d', { willReadFrequently: true });
+const sc = document.createElement('canvas'), sx = sc.getContext('2d', { willReadFrequently: true });
+
+/** Bozulmalar: kaynak (canvas ya da görüntü) bölgesini sarsıntı, bulanıklık, gürültüyle tmp'ye çizer */
+function degrade(src, box, opts = {}) {
+  const h = box.y1 - box.y0;
+  const scale = opts.scale ?? R(14, 70) / h;          // kameradaki rakam boyu
+  const W = Math.ceil((box.x1 - box.x0 + 2.4 * h) * scale), H = Math.ceil(2.4 * h * scale);
+  tmp.width = W; tmp.height = H;
+  tx.fillStyle = opts.bg || '#000'; tx.fillRect(0, 0, W, H);
+  const mcx = (box.x0 + box.x1) / 2, mcy = (box.y0 + box.y1) / 2;
+  const ang = R(-12, 12) * Math.PI / 180, shear = R(-0.15, 0.15), sxk = R(0.85, 1.15);
+  const blur = rnd() < 0.6 ? R(0, 1.6) * scale * h / 30 : 0;
+  // el sarsıntısı: hareket yönünde art arda kopyalar
+  const mLen = rnd() < 0.6 ? R(0, 0.22) * h * scale : 0, mDir = R(0, Math.PI);
+  const k = Math.max(1, Math.round(mLen / 1.2));
+  tx.filter = blur > 0.25 ? `blur(${blur.toFixed(2)}px)` : 'none';
+  tx.globalAlpha = 1 / k;
+  for (let i = 0; i < k; i++) {
+    const o = k > 1 ? (i / (k - 1) - 0.5) * mLen : 0;
+    tx.setTransform(1, 0, 0, 1, 0, 0);
+    tx.translate(W / 2 + Math.cos(mDir) * o, H / 2 + Math.sin(mDir) * o);
+    tx.rotate(ang); tx.transform(1, 0, shear, 1, 0, 0); tx.scale(scale * sxk, scale);
+    tx.drawImage(src, -mcx + (opts.srcOff || 0), -mcy);
+    if (i === 0) tx.globalCompositeOperation = 'lighter';
+  }
+  tx.globalCompositeOperation = 'source-over';
+  tx.globalAlpha = 1; tx.filter = 'none'; tx.setTransform(1, 0, 0, 1, 0, 0);
+  // parlama ve gürültü
+  if (rnd() < 0.4) {
+    const g = tx.createLinearGradient(0, 0, W, H);
+    g.addColorStop(0, `rgba(255,255,255,${R(0, 0.25)})`); g.addColorStop(1, 'rgba(255,255,255,0)');
+    tx.fillStyle = g; tx.fillRect(0, 0, W, H);
+  }
+  const id = tx.getImageData(0, 0, W, H), d = id.data, ns = R(0, 14), ct = R(0.6, 1.1), br = R(-20, 20);
+  for (let i = 0; i < d.length; i += 4) {
+    const n = gauss() * ns;
+    for (let c = 0; c < 3; c++) d[i + c] = (d[i + c] - 128) * ct + 128 + br + n;
+  }
+  tx.putImageData(id, 0, 0);
+  // readAt gibi: kutu ± dolgu, 64 piksel yüksekliğe
+  const bw = (box.x1 - box.x0) * scale * sxk, bh = h * scale;
+  const jx = R(-0.12, 0.12) * bh, jy = R(-0.1, 0.1) * bh;
+  let x = W / 2 - bw / 2 - 0.3 * bh + jx, y = H / 2 - bh / 2 - 0.18 * bh + jy, w = bw + 0.6 * bh, hh = bh * 1.36;
+  const shh = 64, sw = Math.max(16, Math.min(200, Math.round((shh * w) / hh)));
+  sc.width = sw; sc.height = shh;
+  sx.drawImage(tmp, x, y, w, hh, 0, 0, sw, shh);
+  return { gray: toGray(sx.getImageData(0, 0, sw, shh).data, sw * shh), w: sw, h: shh };
+}
+
+function glyphs(gray, w, h) {
+  const { bin, boxes } = segmentDigits(gray, w, h);
+  return boxes.map((b) => glyphVector(bin, w, b));
+}
+
+const vecs = [], labels = [], groups = [];
+function addText(text, label, src) {
+  // metni büyük çiz (net), sonra bozulmalarla küçült
+  let [fam, ws] = pick(FONTS);
+  if (fam === 'SEG7' && label === 'neg') [fam, ws] = FONTS[0];
+  const wgt = pick(ws);
+  const fs = 90;
+  cv.width = 40 + fs * 0.75 * text.length + 40; cv.height = 160;
+  const dark = rnd() < 0.8;
+  const bgv = dark ? R(0, 40) : R(190, 255), fgv = dark ? R(170, 255) : R(0, 70);
+  cx.fillStyle = `rgb(${bgv},${bgv},${bgv + R(-8, 8)})`; cx.fillRect(0, 0, cv.width, cv.height);
+  cx.fillStyle = `rgb(${fgv},${fgv},${fgv})`;
+  cx.font = `${wgt} ${fs}px "${fam}"`; cx.textBaseline = 'alphabetic';
+  const x0 = 40, base = 120;
+  let m;
+  if (fam === 'SEG7') {
+    const r = drawSeg(text, x0, base, fs, wgt);
+    m = { width: r.width, actualBoundingBoxLeft: x0 - r.box.x0, actualBoundingBoxRight: r.box.x1 - x0, actualBoundingBoxAscent: base - r.box.y0, actualBoundingBoxDescent: r.box.y1 - base };
+    cx.font = `400 ${fs}px Inter`;
+  } else {
+    m = cx.measureText(text);
+    cx.fillText(text, x0, base);
+  }
+  // yakın çeldiriciler: altta küçük yazı, yanda yay parçası
+  if (rnd() < 0.35) { cx.font = `400 ${fs * 0.28}px "${fam}"`; cx.fillText(pick(['km/s', '%', 'km/h']), x0 + m.width * 0.3, base + fs * 0.42); }
+  if (rnd() < 0.25) { cx.strokeStyle = cx.fillStyle; cx.lineWidth = R(3, 9); cx.beginPath(); cx.arc(x0 + m.width / 2, base - fs * 0.35, fs * R(1.05, 1.4), R(2.2, 3), R(3.3, 4)); cx.stroke(); }
+  const box = { x0: x0 + m.actualBoundingBoxLeft * -1, x1: x0 + m.actualBoundingBoxRight, y0: base - m.actualBoundingBoxAscent, y1: base + m.actualBoundingBoxDescent };
+  const g = degrade(cv, box, { bg: `rgb(${bgv},${bgv},${bgv})` });
+  const vs = glyphs(g.gray, g.w, g.h);
+  if (label === 'neg') { for (const v of vs) { vecs.push(v); labels.push(10); groups.push(src); } return vs.length; }
+  if (vs.length !== text.length) return 0;      // bölütleme başarısız: sayılmaz (uygulamada da okunmaz)
+  vs.forEach((v, i) => { vecs.push(v); labels.push(+text[i]); groups.push(src); });
+  return vs.length;
+}
+
+/** Gerçek Togg görüntüsünden: net okumanın kutusunu bozulmalarla yeniden oku */
+async function addReal(url, boxes, reps, src) {
+  const img = new Image(); img.src = url; await img.decode();
+  let n = 0;
+  for (const [box, text] of boxes) {
+    for (let r = 0; r < reps; r++) {
+      const g = degrade(img, box, { bg: '#000' });
+      const vs = glyphs(g.gray, g.w, g.h);
+      if (vs.length !== text.length) continue;
+      vs.forEach((v, i) => { vecs.push(v); labels.push(+text[i]); groups.push(src); });
+      n += vs.length;
+    }
+  }
+  return n;
+}
+
+window.run = async ({ nPos, nNeg, real, seed: s }) => {
+  seed = s;
+  vecs.length = labels.length = groups.length = 0;
+  for (let i = 0; i < nPos; i++) {
+    const n = rnd() < 0.15 ? Math.floor(rnd() * 10) : rnd() < 0.7 ? 10 + Math.floor(rnd() * 90) : 100 + Math.floor(rnd() * 100);
+    addText(String(n), 'pos', 0);
+  }
+  for (let i = 0; i < nNeg; i++) addText(pick(NEG), 'neg', 0);
+  for (const r of real || []) await addReal(r.url, r.boxes, r.reps, 1);
+  const flat = new Float32Array(vecs.length * 240);
+  vecs.forEach((v, i) => flat.set(v, i * 240));
+  return { n: vecs.length, labels, groups, b64: await toB64(flat) };
+};
+async function toB64(arr) {
+  const blob = new Blob([arr.buffer]);
+  const r = new FileReader();
+  return new Promise((res) => { r.onload = () => res(r.result.split(',')[1]); r.readAsDataURL(blob); });
+}
+window.ready = true;
+</script>

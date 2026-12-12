@@ -148,17 +148,122 @@ export class GucKadrani extends Base {
     c.textAlign = 'center'; c.textBaseline = 'alphabetic';
     c.fillStyle = s.flash ? '#ff3b47' : s.on ? '#ffffff' : '#9a948f';
     c.font = `700 ${Math.round(R * 0.38)}px ${FONT}`;
-    c.fillText(s.on ? String(Math.round(s.rpm / 10) * 10) : '0', cx, cy + R * 0.1);
+    const jet = s.jet;
+    c.fillText(!s.on ? '0' : jet ? `%${Math.round(s.n1 * 100)}` : String(Math.round(s.rpm / 10) * 10), cx, cy + R * 0.1);
     c.font = `500 ${Math.round(R * 0.15)}px ${FONT}`;
-    c.fillStyle = s.limiter ? '#ff3b47' : '#e8e4e0';
-    c.fillText(s.limiter ? 'KESİCİ' : s.on ? 'dev/dk' : 'KAPALI', cx, cy + R * 0.32);
+    c.fillStyle = s.limiter ? '#ff3b47' : s.ab ? ORANGE : '#e8e4e0';
+    c.fillText(s.limiter ? 'KESİCİ' : !s.on ? 'KAPALI' : jet ? (s.ab ? 'ARD YAKICI' : 'N1') : 'dev/dk', cx, cy + R * 0.32);
     c.font = `800 ${Math.round(R * 0.13)}px ${FONT}`;
     c.fillStyle = s.on ? CYAN : '#5d5853';
-    c.fillText('V8', cx, cy - R * 0.42);
+    c.fillText(s.label || 'V8', cx, cy - R * 0.42);
     if (s.battery != null) {
       c.font = `600 ${Math.round(R * 0.15)}px ${FONT}`;
       c.fillStyle = BATT;
       c.fillText(`%${Math.round(s.battery * 100)}`, cx, cy + R * 0.62);
     }
+  }
+}
+
+/**
+ * Devir saati (Motor sayfası): 240° yay, her 1000 dev/dk çizgi, kırmızı bölge, ibre.
+ * Jette 0-110 % N1, son %10 ard yakıcı bölgesi.
+ */
+export class Takometre extends Base {
+  constructor(cv) { super(cv); this.prof = null; }
+  setProfile(p) { this.prof = p; this.size = 0; }
+
+  get scale() {
+    const p = this.prof;
+    if (!p) return { max: 9000, red: 7800, step: 1000, jet: false };
+    if (p.type === 'jet') return { max: 1.1, red: 1.0, step: 0.1, jet: true };
+    return { max: Math.ceil((p.limiter + 600) / 1000) * 1000, red: p.redline, step: 1000, jet: false };
+  }
+
+  drawStatic(c, cx, cy, R) {
+    const { max, red, step, jet } = this.scale;
+    const a0 = -120, a1 = 120, A = (v) => a0 + ((a1 - a0) * v) / max;
+    band(c, cx, cy, R * 0.94, a0, a1, TRACK, R * 0.05);
+    band(c, cx, cy, R * 0.94, A(red), a1, 'rgba(255,59,71,.75)', R * 0.05);
+    c.strokeStyle = '#d9d4cf';
+    c.fillStyle = '#e8e4e0';
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.font = `600 ${Math.round(R * 0.13)}px ${FONT}`;
+    for (let v = 0; v <= max + 1e-9; v += step / 2) {
+      const major = Math.abs((v / step) - Math.round(v / step)) < 1e-6;
+      const t = ang(A(v)), ca = Math.cos(t), sa = Math.sin(t);
+      c.lineWidth = major ? 2.5 : 1.2;
+      c.beginPath(); c.moveTo(cx + ca * R * (major ? 0.78 : 0.84), cy + sa * R * (major ? 0.78 : 0.84)); c.lineTo(cx + ca * R * 0.9, cy + sa * R * 0.9); c.stroke();
+      if (major) c.fillText(jet ? String(Math.round(v * 100)) : String(Math.round(v / 1000)), cx + ca * R * 0.64, cy + sa * R * 0.64);
+    }
+    c.font = `500 ${Math.round(R * 0.1)}px ${FONT}`;
+    c.fillStyle = '#9a948f';
+    c.fillText(jet ? 'N1 %' : '×1000 dev/dk', cx, cy + R * 0.38);
+  }
+
+  /** s: {rpm, load, on, limiter, ab, label} */
+  draw(s) {
+    const p = this.prepare();
+    if (!p) return;
+    const { c, cx, cy, R } = p;
+    const { max, jet } = this.scale;
+    const val = jet ? s.rpm / (this.prof ? this.prof.redline : 1) : s.rpm;
+    const a = -120 + (240 * Math.max(0, Math.min(max, val))) / max;
+    // yük yayı (iç)
+    if (s.load > 0.01) band(c, cx, cy, R * 0.47, -120, -120 + 240 * Math.min(1, s.load), s.ab ? ORANGE : 'rgba(56,214,200,.8)', R * 0.04);
+    const t = ang(a);
+    c.strokeStyle = s.limiter || s.ab ? '#ff3b47' : '#ff6a3d';
+    c.lineWidth = Math.max(2, R * 0.025); c.lineCap = 'round';
+    c.beginPath(); c.moveTo(cx - Math.cos(t) * R * 0.12, cy - Math.sin(t) * R * 0.12); c.lineTo(cx + Math.cos(t) * R * 0.86, cy + Math.sin(t) * R * 0.86); c.stroke();
+    c.fillStyle = '#1c1917'; c.beginPath(); c.arc(cx, cy, R * 0.08, 0, Math.PI * 2); c.fill();
+    c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+    c.fillStyle = s.on ? '#fff' : '#9a948f';
+    c.font = `700 ${Math.round(R * 0.22)}px ${FONT}`;
+    c.fillText(!s.on ? '0' : jet ? `%${Math.round(val * 100)}` : String(Math.round(s.rpm / 10) * 10), cx, cy + R * 0.7);
+    c.font = `800 ${Math.round(R * 0.12)}px ${FONT}`;
+    c.fillStyle = s.ab ? ORANGE : s.limiter ? '#ff3b47' : CYAN;
+    c.fillText(s.ab ? 'ARD YAKICI' : s.limiter ? 'KESİCİ' : s.label || '', cx, cy - R * 0.25);
+  }
+}
+
+/** G-metre (Performans sayfası): 0,5 g halkalar, iz ve en büyük değerler */
+export class GMetre extends Base {
+  constructor(cv) { super(cv); this.trail = []; }
+
+  drawStatic(c, cx, cy, R) {
+    c.strokeStyle = 'rgba(120,112,106,.5)';
+    c.lineWidth = 1;
+    for (const k of [0.33, 0.66, 1]) { c.beginPath(); c.arc(cx, cy, R * k, 0, Math.PI * 2); c.stroke(); }
+    c.beginPath(); c.moveTo(cx - R, cy); c.lineTo(cx + R, cy); c.moveTo(cx, cy - R); c.lineTo(cx, cy + R); c.stroke();
+    c.fillStyle = '#9a948f';
+    c.font = `500 ${Math.round(R * 0.1)}px ${FONT}`;
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText('0,5 g', cx + R * 0.33 + R * 0.09, cy - R * 0.06);
+    c.fillText('1 g', cx + R * 0.66 + R * 0.07, cy - R * 0.06);
+    c.fillText('GAZ', cx, cy - R * 1.1);
+    c.fillText('FREN', cx, cy + R * 1.1);
+  }
+
+  /** s: {lon m/s² (+ ileri), lat m/s² (+ sağ), peak:{acc, brk, lat}} */
+  draw(s) {
+    const p = this.prepare();
+    if (!p) return;
+    const { c, cx, cy, R } = p;
+    const G = 9.81, k = R / (1.5 * G);
+    const x = cx + Math.max(-1.5 * G, Math.min(1.5 * G, s.lat)) * k, y = cy - Math.max(-1.5 * G, Math.min(1.5 * G, s.lon)) * k;
+    this.trail.push([x, y]);
+    if (this.trail.length > 40) this.trail.shift();
+    c.lineCap = 'round';
+    for (let i = 1; i < this.trail.length; i++) {
+      c.strokeStyle = `rgba(56,214,200,${(i / this.trail.length) * 0.5})`;
+      c.lineWidth = R * 0.03;
+      c.beginPath(); c.moveTo(...this.trail[i - 1]); c.lineTo(...this.trail[i]); c.stroke();
+    }
+    c.fillStyle = s.lon < -2 ? '#ff3b47' : s.lon > 2 ? ORANGE : '#38d6c8';
+    c.beginPath(); c.arc(x, y, R * 0.07, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#fff';
+    c.font = `700 ${Math.round(R * 0.16)}px ${FONT}`;
+    c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+    const g = Math.hypot(s.lon, s.lat) / G;
+    c.fillText(`${g.toFixed(2).replace('.', ',')} g`, cx, cy + R * 0.55);
   }
 }

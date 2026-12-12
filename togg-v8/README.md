@@ -1,8 +1,37 @@
 # T10X V8: Togg T10X V2 RWD için sanal egzoz sesi
 
 Telefonda çalışan bir web uygulaması (PWA). Togg hareket ettikçe gerçek zamanlı
-sentezlenen bir **crossplane V8** sesi çalar: gaz verince bağırır, gaz kesince
-patlar, **185 km/s'de 8000 rpm kesiciye** dayanır. Vites geçişi yoktur.
+sentezlenen bir motor sesi çalar: gaz verince bağırır, gaz kesince patlar, 185 km/s'de
+kesiciye dayanır. Vites geçişi yoktur. **Altı motor** seçilebilir (V8, V10, V12, Boxer-6,
+Wankel, jet + ard yakıcı); seçilen motor **canlı 3D modelde** devirle birlikte döner.
+
+## Motorlar
+
+| Motor | Ses karakteri | Gerçek veri |
+| --- | --- | --- |
+| V8 5.0 crossplane | 1-8-7-2-6-5-4-3, bank başına düzensiz darbe: kalın homurtu | 90° aralık, 7800 dev/dk |
+| V10 5.2 (90/54°) | Huracán tipi tek-pimli krank: 90° ve 54° arayla düzensiz ateşleme, yüksek perdeli çığlık | ~8700 dev/dk |
+| V12 6.5 (65°) | 65°/55° arayla 12 ateşleme: pürüzsüz, F1 benzeri ince ses | 8900 dev/dk |
+| Boxer-6 4.0 | 120° eşit aralık, karşılıklı pistonlar: metalik, 9000 dev/dk'ya çıkan GT3 sesi | 9000 dev/dk |
+| Wankel 2 rotor | Her rotor eksantrik mil turunda bir ateşler, uzun egzoz darbesi: "brap brap" | 9000 dev/dk, 13B |
+| Jet + ard yakıcı | 23 kanatlı fan "buzz-saw", türbin ıslığı, gaza 1-3 sn türbin gecikmesi; tam gazda ard yakıcı gürlemesi ve **ses duvarı patlaması** (N dalgası, ekranda MACH 1) | Spey 202 (ThrustSSC): LP 8393, HP 12484 dev/dk |
+
+Ateşleme aralıkları, sıraları ve devir sınırları gerçek motorlardan alındı; ses kayıt değil, sentezdir.
+Motor çalışırken de değiştirilebilir (üstteki motor düğmesi ya da Ayarlar → Ses).
+Kaynaklar: [evo: V10 anatomisi](https://www.evo.co.uk/features/206394/the-anatomy-of-a-v10-audilamborghinis-final-naturally-aspirated-engine),
+[IMSA: Lamborghini V10](https://www.imsa.com/news/2020/04/16/what-audi-added-to-lamborghinis-v-10/),
+[Firing order](https://wikiwand.com/en/articles/Firing_order),
+[Top Gear: 12Cilindri / V12](https://www.topgear.com/car-news/big-reads/new-dodici-cilindri-last-chance-celebrate-ferraris-glorious-v12),
+[Ferrari F140](https://wikipedia.com/wiki/Ferrari_F140_engine),
+[Porsche flat-six](https://www.wikipedia.org/wiki/Porsche_flat-six_engine),
+[Mazda 13B](https://wikipedia.com/wiki/Mazda_13B),
+[Toyota Times: rotary sesi](https://toyotatimes.jp/en/series/sound/003.html),
+[ThrustSSC](https://wikipedia.com/wiki/ThrustSSC),
+[Rolls-Royce Spey](https://wikiwand.com/EN/Rolls-Royce_Spey).
+
+3D model (three.js r170, `js/vendor/`, MIT): V motorlarda krank, biyel ve pistonlar gerçek kinematikle,
+ateşleme sırasına göre yanma ışığıyla; Wankel'de eksantrik rotorlar; jette dönen fan ve
+ard yakıcı alevi. Parmakla çevrilir; görünür değilken çizilmez (pil).
 
 ## Nasıl çalışır
 
@@ -10,9 +39,10 @@ patlar, **185 km/s'de 8000 rpm kesiciye** dayanır. Vites geçişi yoktur.
 | --- | --- |
 | İvmeölçer (60 Hz) | Anlık ileri ivme. Telefonun araçtaki yönü, GPS hız değişimiyle korelasyondan **otomatik öğrenilir** (ilk birkaç hızlanma). |
 | GPS (1 Hz) | Hızı Kalman filtresiyle düzeltir; ivmeölçer sapmasını tahmin eder, gecikmeyi telafi eder. İrtifadan yol eğimi hesaplanır. |
-| Kamera (isteğe bağlı) | Telefon kamerası Togg ekranındaki kadran uygulamasını okur. **Telefonu sabit tutmak gerekmez:** her karede hız rakamı görüntünün herhangi bir yerinde aranır ve işaret noktası olur; rakamın boyu ölçeği, yeri konumu, eğimi açıyı verir. Ekranda aynı boyda iki sayı var (hız ve batarya yüzdesi): hız, kalibrasyondaki yerleşime göre güç kadranının ortasında batarya yüzdesini gören sayıdır; çevresi alttan kapalı halka olan sayı (batarya) hiç hız sayılmaz. Sağdaki güç kadranı rakamdan bulunur, halkanın ortak merkezi ve dış çembere uydurmayla düzeltilir; GÜÇ (turuncu, tepeden saat yönünde) ve ŞARJ (mavi, ters yönde) yayının açısı (her biri en çok çeyrek tur) ve alt yarıdaki batarya dolgusu okunur; batarya yüzdesi rakamı görünüyorsa o kullanılır. Rakam okuma yereldir (OCR kütüphanesi yok, kare başına birkaç ms), hafif eğik tutmaya dayanıklıdır; Togg'un yazı tipini bot sürüşte öğrenir. Okunan hız Kalman filtresine aracın kendi hızı olarak girer, gösterge farkı kendiliğinden öğrenilir. **Telefon yatay ya da ters tutulabilir:** rakam bulunamazsa görüntü 90°/180°/270° döndürülerek aranır, ayarda bulunan yön kaydedilir. Kelimelerin içindeki harfler ("km/s"nin "s"si gibi) ve ekrandaki yazılar rakam sayılmaz. **Gaz/fren ivme botundan gelir, hızdan değil:** bot Togg hızının zamanla artışından (son 0,5 sn'deki km/s değerlerine doğru uydurarak) ivmeyi hesaplar, motor yükü bu ivmeden ve dirençlerden çıkar; çok yavaşken küçük ivme küçük gaz demektir (eskiden halka gücü hıza bölünüyordu, düşük hızda küçük bir okuma hatası tam gaz oluyordu). GÜÇ/ŞARJ halkası yalnız ileri tahmin olarak eklenir: halkanın son değişimi ivme değişimine çevrilir (bot halka açısı ile kütle başına güç arasındaki bağı GÜÇ ve ŞARJ için ayrı ayrı yolda öğrenir), böylece frene basış ~0,15 sn'de algılanır. Halkanın tam ölçeği (çeyrek tur kaç kW) kadrandaki güç göstergesi için fizikten öğrenilir. Telefon elde ve kamera Togg'a tutuluyorsa ivmeölçer kullanılmaz (el hareketi gaz/fren sanılırdı). İvmeölçer ancak telefon tutucuda ve ileri ekseni öğrenildiyse hızlı değişimi ekler. Kamera kare başına işlem süresine göre saniyede 30 kareye kadar okur. Rakam görünmediğinde sensör ve GPS'le devam edilir. |
+| Kamera (isteğe bağlı) | Telefon kamerası Togg ekranındaki kadran uygulamasını okur. **Telefonu sabit tutmak gerekmez:** her karede hız rakamı görüntünün herhangi bir yerinde aranır ve işaret noktası olur; rakamın boyu ölçeği, yeri konumu, eğimi açıyı verir. Ekranda aynı boyda iki sayı var (hız ve batarya yüzdesi): hız, kalibrasyondaki yerleşime göre güç kadranının ortasında batarya yüzdesini gören sayıdır; çevresi alttan kapalı halka olan sayı (batarya) hiç hız sayılmaz. Sağdaki güç kadranı rakamdan bulunur, halkanın ortak merkezi ve dış çembere uydurmayla düzeltilir; GÜÇ (turuncu, tepeden saat yönünde) ve ŞARJ (mavi, ters yönde) yayının açısı (her biri en çok çeyrek tur) ve alt yarıdaki batarya dolgusu okunur; batarya yüzdesi rakamı görünüyorsa o kullanılır. Rakam okuma yereldir (OCR kütüphanesi yok, kare başına birkaç ms), hafif eğik tutmaya dayanıklıdır; Togg'un yazı tipini bot sürüşte öğrenir. **Ayar ya da fotoğraf yok:** kamera varsayılan Togg yerleşimiyle başlar, GÜÇ halkasını doğruladığı karelerden yerleşimi öğrenir; halka bulunamazsa ekranı tarar, koyu/açık temayı kendisi dener. Rakamları **yerel bir yapay zekâ ağı** (240→96→11 MLP, `js/digitnet.js`; onlarca yazı tipi, 7 segment ve gerçek Togg kareleriyle bulanıklık, hareket izi, eğim, parlama altında eğitildi; "rakam değil" sınıfı var) ve öğrenilen Togg yazı tipi birlikte okur; ikisi anlaşmazsa kare atlanır. Zayıf okumalar 3 kare üst üste tutarlı olmadan kabul edilmez. Okunan hız Kalman filtresine aracın kendi hızı olarak girer, gösterge farkı kendiliğinden öğrenilir. **Telefon yatay ya da ters tutulabilir:** rakam bulunamazsa görüntü 90°/180°/270° döndürülerek aranır, ayarda bulunan yön kaydedilir. Kelimelerin içindeki harfler ("km/s"nin "s"si gibi) ve ekrandaki yazılar rakam sayılmaz. **Gaz/fren ivme botundan gelir, hızdan değil:** bot Togg hızının zamanla artışından (son 0,5 sn'deki km/s değerlerine doğru uydurarak) ivmeyi hesaplar, motor yükü bu ivmeden ve dirençlerden çıkar; çok yavaşken küçük ivme küçük gaz demektir (eskiden halka gücü hıza bölünüyordu, düşük hızda küçük bir okuma hatası tam gaz oluyordu). GÜÇ/ŞARJ halkası yalnız ileri tahmin olarak eklenir: halkanın son değişimi ivme değişimine çevrilir (bot halka açısı ile kütle başına güç arasındaki bağı GÜÇ ve ŞARJ için ayrı ayrı yolda öğrenir), böylece frene basış ~0,15 sn'de algılanır. Halkanın tam ölçeği (çeyrek tur kaç kW) kadrandaki güç göstergesi için fizikten öğrenilir. **Telefon elde ve kamera Togg'a tutulurken kamera, GPS ve ivmeölçer/jiroskop aynı anda çalışır** (`js/handheld.js`): jiroskop telefonun dünyaya göre yönünü izler (telefonu elde çevirmek ileri ekseni bozmaz), aracın ileri yönü Togg hızının değişimiyle öğrenilir ve GPS rotasıyla döndürülür. İvmeölçer yalnız kamera ölçümünden bu yana olan anlık değişimi ekler (frene basış daha erken). El sarsıntısı, ivmeölçerin değişimi kameranın ölçtüğüyle sürekli karşılaştırılarak ölçülür; sarsıntı büyüdükçe katkısı azalır, çok sarsıntıda sıfırlanır ve sonuç kamera kadar iyi kalır (testte sakin tutuşta hata %15 daha az, hiçbir sarsıntıda yanlış fren yok). İvmeölçer ancak telefon tutucuda ve ileri ekseni öğrenildiyse hızlı değişimi ekler. Kamera kare başına işlem süresine göre saniyede 30 kareye kadar okur. Rakam görünmediğinde sensör ve GPS'le devam edilir. |
 | Kalibrasyon botu | GPS hızından gerçek ivmeyi (dv/dt) ve viraj ivmesini (hız × yön değişimi) hesaplar; telefon sensörünün ölçek ve sapmasını, sağ/sol yönünü sürüş boyunca öğrenip düzeltir. Yol titreşimine göre süzgeci ve gaz ileri tahminini ayarlar. Ayarlar ekranında ilerlemesi ve bulduğu değerler görünür. |
 | Gaz tepkisi | İvmedeki ani değişim (jerk) ile 40-70 ms ileri tahmin: süzgeç gecikmesi telafi edilir, gaza basınca ses hemen kalkar. Motor kapalıyken gaz yok, devir 0. |
+| Sayfalar | **Togg** (Togg tarzı kadranlar), **Motor 3D** (canlı model, devir saati, devir/gaz/güç/tork/ivme/hız/ateşleme frekansı/ivme kaynağı), **Performans** (G-metre; 0-100, 80-120, 402 m, 100-0 fren mesafesi, azami hız, en büyük gaz/fren/yanal g, yol; en iyiler saklanır). Ayarlar sekmeli: Ses, Kamera, Sensörler, Araç. |
 | Kadranlar | Togg'un ön yolcu ekranındaki kadran uygulamasının görünümünde: solda altı açık, bölmeli hız yayı ve büyük hız rakamı (km/s, 185'e kadar); sağda 8 bölmeli halka: üst yarıda GÜÇ turuncu tepeden saat yönünde, ŞARJ mavi ters yönde, her biri çeyrek tur (kamera halkanın ölçeğini öğrendiyse Togg'unkiyle aynı ölçekte); alt yarı batarya (kameradan okunan Togg bataryası, dolu = yarım tur); ortada V8 devri, kesicide KESİCİ. |
 | Gösterge farkı | Araç göstergesi gerçek hızdan biraz fazla gösterir; ayardan (0 - +8 %) eşitlenir, 185 km/s kesici de buna göre çalışır. |
 | Araç modeli | 160 kW, 350 Nm, ~2200 kg, Cd 0,28, 235/50 R19, redüksiyon 10,5 (0-100 = 7,7 sn, resmi 7,6-7,8 sn). GÜÇ halkası motor mili gücüdür (tam gazda 160 kW), ŞARJ halkası 80 kW'a kadar rejen. İvme + direnç kuvvetleri, motor yüküne (gaz pedalına) çevrilir. |
@@ -37,11 +67,11 @@ Açtıktan sonra "Ana ekrana ekle" ile tam ekran uygulama gibi kullanılır.
 3. Sür. Üstteki "Bot" çipi "Bot hazır" olunca kalibrasyon tamamdır (birkaç hızlanma, fren ve viraj).
 4. Sağ üstteki **ayar** düğmesi: ses, patlama şiddeti, gösterge farkı ve botun durumu.
    Telefonu tutucuda çevirirsen "yeniden öğren"e bas (büyük dönüşleri bot kendisi de fark eder).
-5. İsteğe bağlı **kamera** (üstteki kamera düğmesi). Bir kez ayarlanır: Togg ekranını kadraja alıp
-   **Çek**, donmuş fotoğrafta soldaki hız rakamlarının üzerine kutu çiz, sağdaki batarya % / GÜÇ kadranının
-   ortasına ve en dış halkasına dokun; ayar kaydedilir ve ekran kendiliğinden kapanır. Sonra telefonu istediğin gibi tut, yaklaştır,
-   uzaklaştır: hız rakamını gördüğü anda kilitlenir (sol üstteki küçük vizör yeşil olur).
-6. **Garaj** modu: araç dururken sesi denemek için. Motoru çalıştır, pedala basılı tut, sağa kaydırdıkça gaz artar.
+5. İsteğe bağlı **kamera** (üstteki kamera düğmesi). Ayar yok: düğmeye bas, telefonu Togg ekranına tut.
+   Hız rakamını gördüğü anda kilitlenir (sol üstteki küçük vizör yeşil olur). Vizöre dokununca canlı
+   görünüm açılır: botun bulduğu rakam ve güç halkası çizilir. Telefon elde sallanabilir, yan/ters tutulabilir.
+6. **Motor seçimi**: üstteki motor düğmesi. **Motor 3D** sekmesinde model, **Performans** sekmesinde ölçümler.
+7. **Garaj** modu: araç dururken sesi denemek için. Motoru çalıştır, pedala basılı tut, sağa kaydırdıkça gaz artar.
 
 Not: Bluetooth hoparlör 150-250 ms gecikme ekleyebilir; en keskin gaz tepkisi
 telefon hoparlörü veya kablolu (AUX/USB) bağlantıyla olur.
@@ -67,12 +97,17 @@ arka plan uğultusunu doğal bir sönümle temizler ve `sounds/pops.wav` + `soun
 - `js/gauges.js`: Togg tarzı hız ve GÜÇ/ŞARJ/devir kadranları
 - `js/bot.js`: kalibrasyon botu, güç halkası ölçeği öğrenimi, ivme botu (Togg hızının değişiminden gaz/fren)
 - `js/screencam.js`: kamerayla Togg ekranından hız rakamı ve GÜÇ/ŞARJ halkası okuma
-- `js/camui.js`: kamera ayar ekranı
+- `js/camui.js`: canlı kamera görünümü (algılananı gösterir)
+- `js/digitnet.js`: rakam tanıma ağı ağırlıkları (`tools/train_digits.*` ile üretilir)
+- `js/handheld.js`: elde tutma füzyonu (jiroskop yönü, ileri yön öğrenimi, sarsıntıya göre ağırlık)
+- `js/engines.js`: motor profilleri · `js/engine3d.js` + `js/vendor/three.module.min.js`: 3D model
+- `js/perf.js`: performans ölçümleri
 - `js/vehicle.js`: Togg modeli, yük tahmini, sanal devir
 - `js/fusion.js`: Kalman filtresi, eksen öğrenme, eğim
-- `js/engine-dsp.js` + `js/engine-worklet.js` + `js/audio.js`: V8 ses sentezi
+- `js/engine-dsp.js` + `js/engine-worklet.js` + `js/audio.js`: motor ve jet ses sentezi
 - `sounds/pops.wav`, `sounds/pops.json`: varsayılan gerçek patlama kütüphanesi
 - `tools/build_pops.py`: kütüphaneyi Freesound CC0 kayıtlarından üretir
+- `tools/digit-data.html`, `tools/train_digits.mjs`, `tools/train_digits.py`: rakam ağının eğitim verisi (tarayıcıda, uygulamanın kendi görüntü işlemesiyle) ve numpy eğitimi
 
 ## Test
 
@@ -82,5 +117,7 @@ node togg-v8/test/sim.mjs
 
 0-100 süresi, son hız, sensör füzyonu (eğik telefon, sapmalı/gürültülü ivmeölçer,
 gecikmeli GPS), kalibrasyon botu (ölçek/sapma hatalı ve ters takılı sensör), kameradan rakam okuma, GÜÇ/ŞARJ halkası okuma, serbest tutulan telefonda hızın batarya yüzdesiyle karışmaması, "km/s" harfinin rakam sanılmaması, yatay/ters tutuş, ivme botu (yavaşken az gaz, fren algılama, halka bağını öğrenme), halkanın bilinmeyen tam ölçeğini öğrenme, motor kapalıyken
-gaz kilidi ve ses motoru (rölanti, seyir, tam gaz, kesici, patlama) kontrol edilir;
+gaz kilidi, ses motoru (rölanti, seyir, tam gaz, kesici, patlama), her motorun ateşleme frekansı,
+jet türbin gecikmesi / ard yakıcı / ses duvarı, elde tutma füzyonu (0-6 m/s² el sarsıntısı, telefon
+±15° dönerken), yapay zekânın rakam olmayanı reddetmesi ve performans ölçer kontrol edilir;
 örnek sesler `togg-v8/test/out/*.wav` olarak yazılır.

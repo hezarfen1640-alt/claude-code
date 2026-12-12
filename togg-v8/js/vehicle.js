@@ -77,11 +77,20 @@ export function simulateAccel(throttle, v, grade = 0) {
  * kalkar (launch flare), 185 km/s'de kesiciye dayanır.
  */
 export class VirtualEngine {
-  constructor() {
+  constructor(prof = null) {
+    this.setProfile(prof);
     this.rpm = 0;
+    this.afterburner = false;
     this.audioLoad = 0;
     this.limiter = false;
     this.crank = 0;          // marş sonrası kısa devir sıçraması (sn)
+  }
+
+  /** Seçili motor (engines.js): rölanti, kırmızı çizgi, kesici; jet ise türbin modeli */
+  setProfile(prof) {
+    this.prof = prof;
+    this.E = prof ? { idle: prof.idle, redline: prof.redline, limiter: prof.limiter, limiterKmh: ENGINE.limiterKmh } : ENGINE;
+    this.jet = !!(prof && prof.type === 'jet');
   }
 
   /** Marş: 0 rpm'den kısa bir gazlamayla rölantiye oturur */
@@ -101,22 +110,24 @@ export class VirtualEngine {
       return { rpm: this.rpm, load: 0, limiter: false };
     }
     let l = clamp(load, 0, 1);
+    const E = this.E;
+    if (this.jet) return this.updateJet(dt, l);
     if (this.crank > 0) {
       this.crank -= dt;
       l = Math.max(l, 0.38);
     }
     const x = clamp(kmh / SPEC.topSpeedKmh, 0, 1);
-    const base = ENGINE.idle + (ENGINE.redline - ENGINE.idle) * Math.pow(x, 0.8);
-    const flare = l * 1900 * (1 - 0.75 * x);
+    const base = E.idle + (E.redline - E.idle) * Math.pow(x, 0.8);
+    const flare = l * 1900 * (E.redline / ENGINE.redline) * (1 - 0.75 * x);
     let target = base + flare;
 
-    this.limiter = (kmh >= ENGINE.limiterKmh && l > 0.15) || target >= ENGINE.limiter;
-    if (this.limiter) target = ENGINE.limiter;
+    this.limiter = (kmh >= E.limiterKmh && l > 0.15) || target >= E.limiter;
+    if (this.limiter) target = E.limiter;
 
     // Gaz tepkisi: yukarı çok hızlı, aşağı biraz daha yumuşak (motor freni hissi)
-    const tau = target > this.rpm ? (this.rpm < ENGINE.idle ? 0.12 : 0.085) : 0.26;
+    const tau = target > this.rpm ? (this.rpm < E.idle ? 0.12 : 0.085) : 0.26;
     this.rpm += (target - this.rpm) * (1 - Math.exp(-dt / tau));
-    this.rpm = Math.min(this.rpm, ENGINE.limiter);
+    this.rpm = Math.min(this.rpm, E.limiter);
 
     // Ses için algısal yük: seyirde bile biraz "dolu", gaz kesikte 0 (patlamalar)
     const moving = kmh > 3;
@@ -124,5 +135,20 @@ export class VirtualEngine {
     const tl = target01 > this.audioLoad ? 0.05 : 0.12;
     this.audioLoad += (target01 - this.audioLoad) * (1 - Math.exp(-dt / tl));
     return { rpm: this.rpm, load: this.audioLoad, limiter: this.limiter };
+  }
+
+  /** Jet: devir hızdan bağımsız, gaza türbin gecikmesiyle (spool) gelir; son %15 ard yakıcı */
+  updateJet(dt, l) {
+    const p = this.prof, E = this.E;
+    if (this.crank > 0) { this.crank -= dt; l = Math.max(l, 0.2); }
+    const target = E.idle + (E.redline - E.idle) * Math.min(1, l / 0.85);
+    // türbin ataleti: düşük devirde daha yavaş toplar
+    const tau = target > this.rpm ? p.spoolUp * (1.3 - 0.6 * this.rpm / E.redline) : p.spoolDown;
+    this.rpm += (target - this.rpm) * (1 - Math.exp(-dt / Math.max(0.2, tau)));
+    this.afterburner = l > 0.85 && this.rpm > 0.9 * E.redline;
+    this.limiter = false;
+    const tl = l > this.audioLoad ? 0.05 : 0.15;
+    this.audioLoad += (l - this.audioLoad) * (1 - Math.exp(-dt / tl));
+    return { rpm: this.rpm, load: this.audioLoad, limiter: false, afterburner: this.afterburner };
   }
 }

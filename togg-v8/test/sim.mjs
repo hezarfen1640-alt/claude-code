@@ -3,7 +3,10 @@ import { SPEC, simulateAccel, estimateLoad, VirtualEngine, maxTractiveForce, res
 import { SpeedFusion, AxisLearner } from '../js/fusion.js';
 import { EngineDSP } from '../js/engine-dsp.js';
 import { CalibrationBot, ArcScale, AccelBot } from '../js/bot.js';
-import { readNumber, glyphVector, glyphVariants, powerArc, pickSpeed, rankGroups, rotPoint, unrotPoint, localBinary, components, digitGroups, resample, anchorFrom, dialFromAnchor, plausibleRead, relativeDial, refineCircle, toGray } from '../js/screencam.js';
+import { decideGlyph, clampG, DEFAULT_G, readNumber, glyphVector, glyphVariants, powerArc, pickSpeed, rankGroups, rotPoint, unrotPoint, localBinary, components, digitGroups, resample, anchorFrom, dialFromAnchor, plausibleRead, relativeDial, refineCircle, toGray } from '../js/screencam.js';
+import { ENGINES, engineById, firingHz } from '../js/engines.js';
+import { HandheldFusion } from '../js/handheld.js';
+import { PerfMeter } from '../js/perf.js';
 import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 
 let fails = 0;
@@ -527,6 +530,141 @@ const check = (name, ok, info) => {
     for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(Math.max(-1, Math.min(1, L[i])) * 32767), 44 + i * 2);
     return b;
   })());
+}
+
+
+// ---------- motor seçenekleri: her motorun sesi, ateşleme frekansı, jet ----------
+{
+  const sr = 48000;
+  for (const p of ENGINES.filter((e) => e.type !== 'jet')) {
+    const d = new EngineDSP(sr);
+    const rpm = 3000;
+    d.set({ on: true, volume: 1, rpm, load: 0.5, engine: p.id });
+    d.rpm = rpm; d.on = 1; d.load = d.loadT;
+    const L = new Float32Array(sr * 1.5), R = new Float32Array(sr * 1.5);
+    for (let i = 0; i < L.length; i += 128) d.process(L.subarray(i, i + 128), R.subarray(i, i + 128));
+    const a = sr / 2;
+    let peak = 0, s2 = 0, fin = true;
+    for (let i = a; i < L.length; i++) { if (!Number.isFinite(L[i])) fin = false; peak = Math.max(peak, Math.abs(L[i])); s2 += L[i] * L[i]; }
+    const rms = Math.sqrt(s2 / (L.length - a));
+    const g = (f) => { let re = 0, im = 0; for (let i = a; i < L.length; i++) { re += L[i] * Math.cos((2 * Math.PI * f * i) / sr); im += L[i] * Math.sin((2 * Math.PI * f * i) / sr); } return Math.hypot(re, im); };
+    const ff = firingHz(p, rpm), gF = g(ff), gOff = (g(ff * 1.37) + g(ff * 0.73)) / 2;
+    check(`motor ${p.short}: ses ve ateşleme frekansı`, fin && peak < 1 && rms > 0.02 && gF > 1.5 * gOff && d.prof.id === p.id,
+      `${ff.toFixed(0)} Hz ateşleme/komşu ${(gF / gOff).toFixed(1)}x, rms ${rms.toFixed(3)} tepe ${peak.toFixed(2)}`);
+  }
+  // jet: türbin gecikmesi, ard yakıcı, ses duvarı
+  const ve = new VirtualEngine(engineById('jet'));
+  ve.start();
+  let r, t1 = null, tAb = null;
+  for (let t = 0; t < 8; t += 0.01) {
+    r = ve.update(0.01, 50, t < 0.5 ? 0 : 1, true);
+    if (t1 == null && r.rpm > 0.9 * ve.E.redline) t1 = t - 0.5;
+    if (tAb == null && r.afterburner) tAb = t - 0.5;
+  }
+  check('jet: türbin gecikmesi ve ard yakıcı', t1 > 1.2 && t1 < 6 && tAb != null && r.limiter === false && ve.update(0.01, 50, 0.3, true).afterburner === false,
+    `%90 N1'e ${t1 && t1.toFixed(1)} sn, ard yakıcı ${tAb && tAb.toFixed(1)} sn`);
+  const d = new EngineDSP(sr);
+  d.set({ on: true, volume: 1, rpm: 8393, load: 1, engine: 'jet' });
+  d.rpm = 8393; d.on = 1; d.load = 1;
+  const L = new Float32Array(sr * 3.5), R = new Float32Array(sr * 3.5);
+  for (let i = 0; i < L.length; i += 128) d.process(L.subarray(i, i + 128), R.subarray(i, i + 128));
+  let peak = 0, fin = true;
+  for (const x of L) { if (!Number.isFinite(x)) fin = false; peak = Math.max(peak, Math.abs(x)); }
+  check('jet: ard yakıcı ve ses duvarı sesi', fin && peak <= 1 && d.jet.boomed, `tepe ${peak.toFixed(2)}, ses duvarı ${d.jet.boomed}`);
+}
+
+// ---------- elde tutulan telefon: kamera + GPS + ivmeölçer füzyonu, sarsıntı ----------
+{
+  const run = (SHAKE, seed0) => {
+    let seed = seed0;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
+    const qmul = (a, b) => [a[0]*b[0]-a[1]*b[1]-a[2]*b[2]-a[3]*b[3], a[0]*b[1]+a[1]*b[0]+a[2]*b[3]-a[3]*b[2], a[0]*b[2]-a[1]*b[3]+a[2]*b[0]+a[3]*b[1], a[0]*b[3]+a[1]*b[2]-a[2]*b[1]+a[3]*b[0]];
+    const qaxis = (ax, ang) => { const s = Math.sin(ang / 2); return [Math.cos(ang / 2), ax[0] * s, ax[1] * s, ax[2] * s]; };
+    const qconj = (q) => [q[0], -q[1], -q[2], -q[3]];
+    const qrot = (q, v) => qmul(qmul(q, [0, ...v]), qconj(q)).slice(1);
+    const ROTAMP = (15 * Math.PI) / 180;
+    // hızlanma, sabit, sert fren (10-12 sn), dalgalı gaz, virajda gaz, fren
+    const prof = (t) => t < 2 ? 0 : t < 6 ? 2.5 : t < 10 ? 0.3 * Math.sin(t) : t < 12 ? -4 : t < 15 ? 0 : t < 20 ? 0.6 * (Math.sin(t * 1.3) > 0 ? 1 : 0) : t < 24 ? 1.8 : t < 26 ? -2.5 : 0.2 * Math.sin(t * 2);
+    const yawRate = (t) => (t > 15 && t < 22 ? 0.25 : 0);
+    const hand = [0, 1, 2].map(() => Array.from({ length: 8 }, () => ({ f: 0.4 + rnd() * 7, ph: rnd() * 6.28, a: 0 })));
+    for (const ax of hand) { let s = 0; for (const c of ax) { c.a = gauss(); s += c.a * c.a; } for (const c of ax) c.a *= SHAKE / Math.sqrt(s / 2); }
+    const handAcc = (t) => hand.map((ax) => ax.reduce((s, c) => s + c.a * Math.sin(2 * Math.PI * c.f * t + c.ph), 0));
+    const rots = [0, 1, 2].map(() => Array.from({ length: 5 }, () => ({ f: 0.2 + rnd() * 2.5, ph: rnd() * 6.28, a: (gauss() * ROTAMP) / 2 })));
+    const rotAng = (t) => rots.map((ax) => ax.reduce((s, c) => s + c.a * Math.sin(2 * Math.PI * c.f * t + c.ph), 0));
+    const dt = 0.01, hf = new HandheldFusion(), bot = new AccelBot();
+    let v = 3, psi = 0.4;
+    const gb = [0.01, -0.008, 0.012], ab = [0.08, -0.05, 0.1];
+    const base = qmul(qaxis([0, 0, 1], -0.6), qaxis([1, 0, 0], (70 * Math.PI) / 180));
+    const phoneQ = (t, ps) => { const r = rotAng(t); return qmul(qaxis([0, 0, 1], ps), qmul(base, qmul(qaxis([1, 0, 0], r[0]), qmul(qaxis([0, 1, 0], r[1]), qaxis([0, 0, 1], r[2]))))); };
+    let nextCam = 0, nextGps = 1, prevQ = phoneQ(0, psi);
+    const hist = [], out = [];
+    for (let i = 0; i * dt < 30; i++) {
+      const t = i * dt, a = prof(t);
+      v = Math.max(0, v + a * dt); psi += yawRate(t) * dt; hist.push([t, v]);
+      const q = phoneQ(t + dt, psi + yawRate(t) * dt);
+      const w = qmul(qconj(prevQ), q.map((x, k) => (x - prevQ[k]) / dt)).slice(1).map((x) => 2 * x);
+      const qq = prevQ; prevQ = q;
+      const fwdE = [Math.cos(psi), Math.sin(psi), 0], latE = [-Math.sin(psi), Math.cos(psi), 0], h = handAcc(t);
+      const aE = [0, 1, 2].map((k) => fwdE[k] * a + latE[k] * v * yawRate(t) + h[k] + (k === 2 ? 9.81 : 0));
+      hf.motion(t, w.map((x, k) => x + gb[k] + gauss() * 0.01), qrot(qconj(qq), aE).map((x, k) => x + ab[k] + gauss() * 0.05), dt);
+      if (t >= nextGps) { nextGps += 1; const vg = hist.find((x) => x[0] >= t - 0.5)[1]; hf.gps(t, vg + gauss() * 0.2, 90 - (psi * 180) / Math.PI); }
+      if (t >= nextCam) {
+        nextCam += 0.05;
+        const tMeas = t - 0.12, vm = Math.round(hist.find((x) => x[0] >= tMeas)[1] * 3.6) / 3.6;   // Togg ekranı tam sayı km/s
+        bot.speed(tMeas, vm); hf.camSpeed(t, tMeas, vm, bot);
+      }
+      hf.advance(t);
+      out.push({ t, a, fus: hf.accel(t, bot, 0.12), cam: bot.accel(t - 0.12) });
+    }
+    const ev = (key) => {
+      let e = 0, n = 0, first = null, falseB = 0;
+      for (const o of out) {
+        if (o.t < 3 || o[key] == null) continue;
+        e += (o[key] - o.a) ** 2; n++;
+        if (o.t >= 10 && o.t < 12 && first == null && o[key] < -1.5) first = o.t - 10;
+        if ((o.t < 10 || (o.t > 13 && o.t < 24)) && o[key] < -1.5) falseB++;
+      }
+      return { rms: Math.sqrt(e / n), ms: first == null ? null : Math.round(first * 1000), falseB };
+    };
+    return { fus: ev('fus'), cam: ev('cam'), conf: hf.confidence, w: hf.imuWeight };
+  };
+  const rows = [], bad = [];
+  for (const sh of [0, 1, 3, 6]) for (const sd of [3, 9]) {
+    const r = run(sh, sd);
+    rows.push(`${sh}:${r.fus.rms.toFixed(2)}/${r.cam.rms.toFixed(2)}`);
+    if (r.fus.rms > r.cam.rms + 0.02 || r.fus.falseB > 0 || r.fus.ms == null || r.fus.ms > r.cam.ms + 20) bad.push(`sarsıntı ${sh} tohum ${sd}`);
+  }
+  const calm = run(0.3, 3), hard = run(6, 3);
+  check('elde füzyon: hiçbir sarsıntıda kameradan kötü değil, yanlış fren yok', bad.length === 0, `RMS füzyon/kamera (m/s², sarsıntı m/s²) ${rows.join(' ')} ${bad.join(', ')}`);
+  check('elde füzyon: sakin tutuşta ivmeölçer yardımı', calm.fus.rms < 0.9 * calm.cam.rms && calm.w > 0.3,
+    `RMS ${calm.fus.rms.toFixed(2)} / ${calm.cam.rms.toFixed(2)}, fren ${calm.fus.ms}/${calm.cam.ms} ms, ileri yön güveni ${calm.conf.toFixed(2)}`);
+  check('elde füzyon: çok sarsıntıda ivmeölçer devreden çıkar', hard.w < 0.15 && Math.abs(hard.fus.rms - hard.cam.rms) < 0.05, `ağırlık ${hard.w.toFixed(2)}`);
+}
+
+// ---------- otomatik kamera: yerleşim sınırları, yapay zekâ ağı rakam olmayanı reddeder ----------
+{
+  const g = clampG({ dx: -30, dy: 9, r: 0.1 });
+  check('kamera: öğrenilen yerleşim sınırlı', g.dx === -11.5 && g.dy === 1.6 && g.r === 1.9 && clampG(DEFAULT_G).dx === DEFAULT_G.dx, JSON.stringify(g));
+  // rastgele leke / dolu kare / yatay çizgi rakam sayılmamalı
+  let seed = 11;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const vecs = [new Float32Array(240).fill(1), Float32Array.from({ length: 240 }, () => (rnd() > 0.5 ? 1 : 0)), Float32Array.from({ length: 240 }, (_, i) => ((i / 12 | 0) % 20 === 10 ? 1 : 0))];
+  const acc = vecs.map((v) => decideGlyph(v, {})).filter((r) => r.conf > 0.5).length;
+  check('kamera: yapay zekâ rakam olmayanı reddediyor', acc === 0, `${acc}/${vecs.length} kabul`);
+}
+
+// ---------- performans ölçer ----------
+{
+  const pm = new PerfMeter();
+  pm.clearBest();
+  let v = 0, t = 0;
+  const dt = 0.01;
+  for (; t < 20; t += dt) { const a = simulateAccel(t < 1 ? 0 : 1, v); v += a * dt; pm.update(t, dt, v * 3.6, a, 0); }
+  for (let k = 0; k < 2000 && v > 0; k++, t += dt) { v = Math.max(0, v - 9 * dt); pm.update(t, dt, v * 3.6, -9, 0); }
+  const c = pm.cur;
+  check('performans: 0-100, 402 m, 100-0', Math.abs(c.t0100 - 7.7) < 0.3 && c.q > 14 && c.q < 17 && Math.abs(c.d1000 - 42.9) < 3,
+    `0-100 ${c.t0100.toFixed(2)} sn, 402 m ${c.q.toFixed(2)} sn @ ${c.qv.toFixed(0)} km/s, 100-0 ${c.d1000.toFixed(1)} m`);
 }
 
 console.log(fails ? `\n${fails} test başarısız` : '\nTüm testler geçti');

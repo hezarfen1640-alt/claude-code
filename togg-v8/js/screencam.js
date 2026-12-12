@@ -5,9 +5,19 @@
 //  - Rakam okuma: yerel şablon eşleştirme (OCR kütüphanesi yok); Togg yazı tipi öğrenilir.
 //  - Güç: sağ kadrandaki GÜÇ (turuncu, saat yönü) / ŞARJ (ters yön) yayının açısı.
 
+import { DIGITNET } from './digitnet.js';
+
 const GW = 12, GH = 20;          // normalize glif boyutu
 const LEARN_KEY = 'togg-v8-glyphs';
-const REF_KEY = 'togg-v8-screenref2';   // GÜÇ kadranı yerleşimi (eski ivme kadranı ayarı geçersiz)
+const REF_KEY = 'togg-v8-screenref3';   // otomatik öğrenilen ekran yerleşimi
+/**
+ * Togg kadran uygulamasının yerleşimi (hız rakamı boyuna göre): sağdaki güç kadranının
+ * merkezi rakam merkezinden 8,55 rakam boyu sağda, 0,3 aşağıda; dış çemberi 2,57 boy.
+ * Gerçek ekran görüntülerinden ölçüldü; bot sürüşte bunu kendi ekranına göre inceltir.
+ * Fotoğraf çekip işaretlemeye gerek yok: telefon ekrana tutulunca kendiliğinden bulunur.
+ */
+export const DEFAULT_G = { dx: 8.55, dy: 0.3, r: 2.57 };
+const G_RANGE = { dx: [5.5, 11.5], dy: [-1.6, 1.6], r: [1.9, 3.3] };
 
 // ---------------------------------------------------------------- saf fonksiyonlar
 
@@ -231,17 +241,79 @@ export function classify(vec, templates) {
   return { d: d1, score: best[d1], margin: best[d1] - s2 };
 }
 
+// ---------------------------------------------------------------- yapay zekâ: rakam ağı
+// Küçük sinir ağı (240 -> 96 -> 11): binlerce yazı tipiyle çizilmiş ve gerçek Togg ekranı
+// kırpımlarından, bulanıklık, el sarsıntısı, eğim, düşük çözünürlük ve gürültüyle bozulmuş
+// glifler üzerinde eğitildi (tools/train_digits.*). 11. sınıf "rakam değil": "km/s", "%",
+// harfler, yay parçaları reddedilir. Telefonda yerel çalışır (glif başına ~0,02 ms).
+let NET = null;
+function net() {
+  if (NET) return NET;
+  const bin = atob(DIGITNET.w);
+  const u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  const f = new Float32Array(u8.buffer), H = DIGITNET.h;
+  let o = 0;
+  const W1 = f.subarray(o, (o += 240 * H)), b1 = f.subarray(o, (o += H)), W2 = f.subarray(o, (o += H * 11)), b2 = f.subarray(o, (o += 11));
+  NET = { H, W1, b1, W2, b2, h: new Float32Array(H), z: new Float64Array(11) };
+  return NET;
+}
+
+/** Glif vektörü -> 11 olasılık (0-9, 10 = rakam değil) */
+export function netProbs(vec) {
+  const N = net(), H = N.H, h = N.h, z = N.z;
+  for (let j = 0; j < H; j++) h[j] = N.b1[j];
+  for (let i = 0; i < 240; i++) {
+    const x = vec[i];
+    if (x === 0) continue;
+    const row = i * H;
+    for (let j = 0; j < H; j++) h[j] += x * N.W1[row + j];
+  }
+  let mx = -Infinity;
+  for (let k = 0; k < 11; k++) {
+    let a = N.b2[k];
+    for (let j = 0; j < H; j++) if (h[j] > 0) a += h[j] * N.W2[j * 11 + k];
+    z[k] = a;
+    if (a > mx) mx = a;
+  }
+  let s = 0;
+  for (let k = 0; k < 11; k++) { z[k] = Math.exp(z[k] - mx); s += z[k]; }
+  const p = new Float32Array(11);
+  for (let k = 0; k < 11; k++) p[k] = z[k] / s;
+  return p;
+}
+
+/**
+ * Şablon + ağ birlikte karar verir. İkisi aynı rakamı derse güven yüksek; ağ "rakam değil"
+ * derse glif reddedilir; anlaşamazlarsa yalnız biri çok eminse o, yoksa okuma yok
+ * (yanlış hız yerine bir kare atlanır).
+ */
+export function decideGlyph(vec, templates, useNet = true) {
+  const c = classify(vec, templates);
+  const tc = Math.min(1, Math.max(0, (c.score - 0.55) / 0.3)) * Math.min(1, c.margin / 0.08);
+  if (!useNet) return { d: c.d, conf: tc };
+  const p = netProbs(vec);
+  if (p[10] > 0.5) return { d: c.d, conf: 0, reject: true };
+  let dn = 0;
+  for (let k = 1; k < 10; k++) if (p[k] > p[dn]) dn = k;
+  const pn = p[dn];
+  if (dn === c.d) return { d: dn, conf: Math.max(tc, pn) };
+  if (pn > 0.9 && tc < 0.6) return { d: dn, conf: pn * 0.85 };
+  if (tc > 0.8 && pn < 0.5) return { d: c.d, conf: tc * 0.7 };
+  return { d: dn, conf: 0 };
+}
+
 /** Görüntüdeki hız sayısını okur. Dönüş {value, conf, glyphs:[{vec,d}]} ya da null */
-export function readNumber(gray, w, h, templates) {
+export function readNumber(gray, w, h, templates, useNet = true) {
   const { bin, boxes, light } = segmentDigits(gray, w, h);
   if (!boxes.length) return null;
   const glyphs = [];
   let conf = 1, value = 0;
   for (const b of boxes) {
     const vec = glyphVector(bin, w, b);
-    const c = classify(vec, templates);
+    const c = decideGlyph(vec, templates, useNet);
     glyphs.push({ vec, d: c.d });
-    conf = Math.min(conf, Math.min(1, Math.max(0, (c.score - 0.55) / 0.3)) * Math.min(1, c.margin / 0.08));
+    conf = Math.min(conf, c.conf);
     value = value * 10 + c.d;
   }
   if (boxes.length > 1 && glyphs[0].d === 0) conf = 0; // başta sıfır olmaz
@@ -639,7 +711,14 @@ export function pickSpeed(reads, g) {
   return reads.filter((a) => a.h > 0.75 * h0).sort((p, q) => dir * (p.cx - q.cx))[0];
 }
 
-/** Kalibrasyon: kullanıcının işaretlediği kadran merkez/halkasını rakama göre göreli sakla */
+/** Yerleşimi akla yatkın aralıkta tut */
+export function clampG(g) {
+  const c = (v, [a, b]) => Math.max(a, Math.min(b, v));
+  // kadran rakamın sağında (Togg) ya da ekran yansıtılmışsa solunda olabilir
+  return { dx: Math.sign(g.dx || 1) * c(Math.abs(g.dx), G_RANGE.dx), dy: c(g.dy, G_RANGE.dy), r: c(g.r, G_RANGE.r) };
+}
+
+/** Kadran merkez/halkasını rakama göre göreli yerleşime çevir */
 export function relativeDial(a, cx, cy, r) {
   const c = Math.cos(a.ang), s = Math.sin(a.ang);
   const dx = cx - a.cx, dy = cy - a.cy;
@@ -726,7 +805,12 @@ export class ScreenCam {
     this.video.setAttribute('playsinline', '');
     this.stream = null;
     this.running = false;
-    this.ref = this.loadRef();      // {light, g:{dx,dy,r}|null} — ekran yerleşimi, telefon konumundan bağımsız
+    // {light, g:{dx,dy,r}, rot, n} — ekran yerleşimi (telefon konumundan bağımsız); ayar
+    // gerekmez: varsayılan Togg yerleşimiyle başlar, bot doğrulanmış karelerden öğrenir
+    this.ref = this.loadRef() || { light: true, g: { ...DEFAULT_G }, rot: 0, n: 0 };
+    this.miss = 0;                  // rakam okunuyor ama güç halkası bulunamayan kare sayısı
+    this.lastFind = 0;
+    this.rotTried = 0;
     this.dCv = document.createElement('canvas'); this.dCtx = ctx2d(this.dCv);   // arama
     this.sCv = document.createElement('canvas'); this.sCtx = ctx2d(this.sCv);   // rakam okuma
     this.gCv = document.createElement('canvas'); this.gCtx = ctx2d(this.gCv);   // güç halkası
@@ -744,13 +828,20 @@ export class ScreenCam {
     this.lag = 0.12;                // kamera + ekran gecikmesi (sn)
   }
 
-  get calibrated() { return !!this.ref; }
+  get calibrated() { return true; }
+  /** Bot yerleşimi kaç doğrulanmış kareden öğrendi */
+  get refLearned() { return this.ref.n || 0; }
+  resetRef() {
+    this.ref = { light: true, g: { ...DEFAULT_G }, rot: 0, n: 0 };
+    this.rot = 0; this.lock = null;
+    try { localStorage.removeItem(REF_KEY); } catch (_) {}
+  }
   get locked() { return !!(this.lock && performance.now() / 1000 - this.lock.t < 0.6); }
 
   loadRef() {
     try {
       const r = JSON.parse(localStorage.getItem(REF_KEY));
-      if (r && typeof r.light === 'boolean') return r;
+      if (r && typeof r.light === 'boolean' && r.g) { r.g = clampG(r.g); return r; }
     } catch (_) {}
     return null;
   }
@@ -898,9 +989,7 @@ export class ScreenCam {
 
   /** Güç kadranı: rakamdan tahmin, dış halkadan düzeltme, GÜÇ/ŞARJ yayı */
   readPower(src, a) {
-    const g = this.ref && this.ref.g;
-    if (!g) return null;
-    const d = dialFromAnchor(a, g);
+    const d = dialFromAnchor(a, this.ref.g);
     const gw = 160, R = 66, side = (d.r * gw) / R;
     if (this.gCv.width !== gw) { this.gCv.width = this.gCv.height = gw; }
     this.gCtx.fillStyle = '#000';
@@ -943,25 +1032,33 @@ export class ScreenCam {
       a.ang = a.res.boxes.length >= 2 ? prevAng + (a.ang - prevAng) * 0.35 : prevAng;
     }
     let p = null;
-    if (a && this.ref && this.ref.g) {
+    if (a) {
       p = this.readPower(src, a);
-      // batarya yüzdesiyle doğrulanmamış okuma: çevresi tam halkaysa ya da (yeni okumada)
-      // tahmin edilen yerde güç halkası yoksa bu sayı hız değil, batarya yüzdesidir
+      // batarya yüzdesiyle doğrulanmamış okuma: çevresi tam halkaysa bu sayı hız değil,
+      // batarya yüzdesidir. Halka bulunamasa da (yerleşim henüz öğrenilmedi) hız kabul edilir.
       if (!a.confirmed && (!p || !locked) && this.isBattery(src, a)) { a = null; p = null; this.lock = null; }
-      else if (!p && !a.confirmed && !locked) a = null;
-    } else if (a && !a.confirmed && !locked && this.isBattery(src, a)) a = null;   // ayar öncesi de
+      // ne batarya sayısıyla ne halkayla doğrulandı: daha çok ardışık kare istenir
+      else if (!a.confirmed && !p && !locked) a.weak = true;
+    }
     this.last.speedRaw = a ? a.res : null;
     // hiçbir şey okunamıyorsa telefon yan/ters tutuluyor olabilir: sıradaki yönü dene
-    if (a || locked) this.noRead = 0;
+    if (a || locked) { this.noRead = 0; this.rotTried = 0; }
     else if (++this.noRead >= 4) {
       this.noRead = 0;
       this.rot = ROTS[(ROTS.indexOf(this.rot) + 1) % ROTS.length];
       this.lock = null;
+      // dört yön de denendi: açık tema (koyu rakam) olabilir
+      if (++this.rotTried >= 4) { this.rotTried = 0; this.ref.light = !this.ref.light; }
     }
+    // bot: güç kadranının yerini doğrulanmış karelerden öğrenir (fotoğraf/işaretleme yok)
+    if (a && p && a.confirmed && this.last.dial && this.last.dial.fit) this.learnRef(a, this.last.dial);
+    // rakam okunuyor ama halka uzun süredir yok: yerleşimi çevrede ara
+    if (a && !p) this.miss++; else if (p) this.miss = 0;
+    if (a && this.miss > 40 && t - this.lastFind > 1.5) { this.lastFind = t; this.findDial(src, a); }
     if (a) {
       this.lock = { cx: a.cx, cy: a.cy, h: a.h, ang: a.ang, t };
       this.last.anchor = { ...a, t, rot: this.rot };
-      this.acceptSpeed(a.res, tMeas);
+      this.acceptSpeed(a.res, tMeas, a.weak);
       // batarya: sayı okunduysa o (kesin), yoksa halkanın alt yarısındaki dolgu
       if (p && a.battery != null) p.battery = a.battery / 100;
       if (this.last.dial) this.last.dial.rot = this.rot;
@@ -971,7 +1068,7 @@ export class ScreenCam {
       this.pending = null;
       // rakam bu karede okunamadı (bulanık, parlama) ama kilit taze: halkayı son yerden oku,
       // gaz/fren takibi kesilmesin
-      if (this.lock && t - this.lock.t < 0.3 && this.ref && this.ref.g) {
+      if (this.lock && t - this.lock.t < 0.3) {
         const p = this.readPower(src, this.lock);
         this.last.power = p ? { ...p, t } : this.last.power;
         if (p) this.onPower(p.power, p.regen, tMeas, null);
@@ -982,14 +1079,48 @@ export class ScreenCam {
     this.onStatus(sOk || pOk ? 'ok' : 'search', { speed: sOk ? this.last.speed.value : null, power: pOk, locked: this.locked });
   }
 
-  acceptSpeed(res, tMeas) {
+  /** Doğrulanmış karede ölçülen kadran yerinden yerleşimi yavaşça incelt */
+  learnRef(a, dial) {
+    const m = relativeDial(a, dial.cx, dial.cy, dial.r);
+    const g = this.ref.g, k = this.ref.n < 30 ? 0.15 : 0.03;
+    if (Math.abs(m.dx - g.dx) > 1.5 || Math.abs(m.dy - g.dy) > 1 || Math.abs(m.r / g.r - 1) > 0.25) return;
+    this.ref.g = clampG({ dx: g.dx + (m.dx - g.dx) * k, dy: g.dy + (m.dy - g.dy) * k, r: g.r + (m.r - g.r) * k });
+    this.ref.n = (this.ref.n || 0) + 1;
+    this.ref.rot = this.rot;
+    if (this.ref.n % 25 === 1) this.saveRef();
+  }
+
+  /** Güç kadranını rakamın çevresinde ara (ekran yerleşimi farklıysa): en iyi halka yerleşim olur */
+  findDial(src, a) {
+    let best = null;
+    const g0 = this.ref.g;
+    const t0 = performance.now();
+    for (let dx = 6; dx <= 11 && performance.now() - t0 < 25; dx += 0.5) {
+      for (const sgn of [1, -1]) {
+        for (let dy = -1; dy <= 1; dy += 0.5) {
+          this.ref.g = { dx: sgn * dx, dy, r: g0.r };
+          const p = this.readPower(src, a);
+          if (p && this.last.dial && this.last.dial.fit && (!best || p.q > best.q)) best = { q: p.q, dial: { ...this.last.dial } };
+        }
+      }
+    }
+    this.ref.g = g0;
+    if (best && best.q > 0.6) {
+      this.ref.g = clampG(relativeDial(a, best.dial.cx, best.dial.cy, best.dial.r));
+      this.miss = 0;
+      this.saveRef();
+    }
+  }
+
+  acceptSpeed(res, tMeas, weak = false) {
     if (!res || res.conf < 0.35 || res.value > 260) { this.pending = null; return; }
-    // aynı sayı iki karede üst üste okunmalı (yanlış okumayı eler)
+    // aynı sayı iki karede üst üste okunmalı (yanlış okumayı eler); doğrulanmamışsa üç
     if (!this.pending || this.pending.value !== res.value) {
       this.pending = { value: res.value, n: 1 };
       return;
     }
     this.pending.n++;
+    if (weak && this.pending.n < 3) return;
     const prev = this.last.speed;
     const dt = prev ? tMeas + this.lag - prev.t : 1;
     // fiziksel olarak imkansız sıçramaları ele (en fazla ~1,1 g)

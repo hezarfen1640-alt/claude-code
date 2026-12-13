@@ -73,8 +73,8 @@ export function simulateAccel(throttle, v, grade = 0) {
 }
 
 /**
- * Vitessiz sanal V8: hız tek bir "uzun vitese" bağlı, gaz verildikçe devir
- * kalkar (launch flare), 185 km/s'de kesiciye dayanır.
+ * Sanal motor: kademesiz otomatik şanzıman gibi devir hıza ve gaza bağlı; seyirde
+ * düşük devir, gazda yüksek devir, 185 km/s'de kesiciye dayanır.
  */
 export class VirtualEngine {
   constructor(prof = null) {
@@ -116,10 +116,14 @@ export class VirtualEngine {
       this.crank -= dt;
       l = Math.max(l, 0.38);
     }
-    const x = clamp(kmh / SPEC.topSpeedKmh, 0, 1);
-    const base = E.idle + (E.redline - E.idle) * Math.pow(x, 0.8);
-    const flare = l * 1900 * (E.redline / ENGINE.redline) * (1 - 0.75 * x);
-    let target = base + flare;
+    // Sanal otomatik şanzıman (kademesiz): hafif gazda araç gibi düşük devirde gezer
+    // (50 km/s ≈ 1500, 100 km/s ≈ 2300 dev/dk), gaz arttıkça devir kalkar (tam gazda
+    // 30 km/s ≈ 4500, 100 km/s ≈ 6200). Eski tek uzun vites düşük hızda seyirde bile 2500-3300
+    // dev/dk çeviriyordu.
+    const x = clamp(kmh / SPEC.topSpeedKmh, 0, 1), span = E.redline - E.idle;
+    const lo = E.idle + span * (0.03 * Math.min(1, x / 0.04) + 0.2 * x + 0.45 * x ** 3);
+    const hi = E.idle + span * (0.35 + 0.65 * Math.pow(x, 0.7));
+    let target = lo + (hi - lo) * Math.pow(l, 0.85);
 
     this.limiter = (kmh >= E.limiterKmh && l > 0.15) || target >= E.limiter;
     if (this.limiter) target = E.limiter;
@@ -129,9 +133,9 @@ export class VirtualEngine {
     this.rpm += (target - this.rpm) * (1 - Math.exp(-dt / tau));
     this.rpm = Math.min(this.rpm, E.limiter);
 
-    // Ses için algısal yük: seyirde bile biraz "dolu", gaz kesikte 0 (patlamalar)
+    // Ses için yük: gaza orantılı (hafif gazda kısık, tam gazda dolu), gaz kesikte 0 (patlamalar)
     const moving = kmh > 3;
-    const target01 = l > 0.01 ? 0.12 + 0.88 * Math.pow(l, 0.7) : moving ? 0 : 0.06;
+    const target01 = l > 0.01 ? 0.06 + 0.94 * Math.pow(l, 0.9) : moving ? 0 : 0.06;
     const tl = target01 > this.audioLoad ? 0.05 : 0.12;
     this.audioLoad += (target01 - this.audioLoad) * (1 - Math.exp(-dt / tl));
     return { rpm: this.rpm, load: this.audioLoad, limiter: this.limiter };

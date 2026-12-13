@@ -706,6 +706,27 @@ const check = (name, ok, info) => {
   check('kamera: yapay zekâ rakam olmayanı reddediyor', acc === 0, `${acc}/${vecs.length} kabul`);
 }
 
+// ---------- düşük hız: devir ve ses seviyesi gerçekçi ----------
+{
+  const sr = 48000;
+  const lvl = (rpm, load) => {
+    const d = new EngineDSP(sr);
+    d.set({ engine: 'v8', on: true, volume: 1, rpm, load, limiter: false, pops: 0 });
+    d.rpm = rpm; d.on = 1; d.load = load; d.vol = 1;
+    const L = new Float32Array(sr), R = new Float32Array(sr);
+    for (let i = 0; i < L.length; i += 128) d.process(L.subarray(i, i + 128), R.subarray(i, i + 128));
+    let e = 0, hp = 0, prev = 0; const k = Math.exp(-2 * Math.PI * 300 / sr);
+    for (let i = sr / 2; i < L.length; i++) { hp = k * (hp + L[i] - prev); prev = L[i]; e += hp * hp; }
+    return 10 * Math.log10(e / (sr / 2) + 1e-12);
+  };
+  const at = (kmh, a) => { const e = new VirtualEngine(engineById('v8')); let r; const l = estimateLoad(a, kmh / 3.6); for (let i = 0; i < 400; i++) r = e.update(1 / 60, kmh, l); return r; };
+  const c30 = at(30, 0), c50 = at(50, 0), c100 = at(100, 0), g20 = at(20, 1), w30 = at(30, 4), w100 = at(100, 2.2);
+  const ref = lvl(w100.rpm, w100.load), dB = (r) => lvl(r.rpm, r.load) - ref;
+  const q30 = dB(c30), q20 = dB(g20), q100 = dB(c100);
+  check('düşük hız: seyirde düşük devir ve kısık ses, tam gazda dolu', c30.rpm < 1700 && c50.rpm < 2000 && c100.rpm < 3200 && w30.rpm > 4000 && q30 < -15 && q20 < -8 && q100 < -10 && dB(w30) > -3,
+    `seyir 30/50/100 km/s: ${Math.round(c30.rpm)}/${Math.round(c50.rpm)}/${Math.round(c100.rpm)} dev/dk, ses ${q30.toFixed(0)}/${dB(c50).toFixed(0)}/${q100.toFixed(0)} dB · 20 km/s 1 m/s²: ${Math.round(g20.rpm)} dev/dk ${q20.toFixed(0)} dB · 30 km/s tam gaz ${Math.round(w30.rpm)} dev/dk ${dB(w30).toFixed(0)} dB (tam gaza göre)`);
+}
+
 // ---------- kamera yok, telefon elde: GPS + ivmeölçer ----------
 // 40 sn sürüş (gaz, üç fren, viraj), 1 Hz Doppler GPS (0,3 sn gecikmeli, σ 0,15/0,3 m/s; "bozuk"
 // senaryoda ölçümlerin %4'ü 3-7 m/s sapar). Eski yöntem: GPS hız farkının üstel ortalaması.

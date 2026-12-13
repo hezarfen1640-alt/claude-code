@@ -351,8 +351,10 @@ export class EngineDSP {
         o.pos += o.rate;
       }
       crack += smp;
-      let l = this.muff.lp(sat + side) + crack;
-      let r = this.muffR.lp(sat - side) + crack * 0.9;
+      // egzoz seviyesi gaza bağlı: hafif gazda/seyirde kısık (−4 dB), tam gazda tam (patlamalar hariç)
+      const lvl = 0.6 + 0.4 * this.load;
+      let l = this.muff.lp(sat + side) * lvl + crack;
+      let r = this.muffR.lp(sat - side) * lvl + crack * 0.9;
       l = this.outHp.run(l);
       r = this.outHpR.run(r);
 

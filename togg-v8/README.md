@@ -51,7 +51,7 @@ ard yakıcı alevi. Parmakla çevrilir; görünür değilken çizilmez (pil).
 | Kadranlar | Togg'un ön yolcu ekranındaki kadran uygulamasının görünümünde: solda altı açık, bölmeli hız yayı ve büyük hız rakamı (km/s, 185'e kadar); sağda 8 bölmeli halka: üst yarıda GÜÇ turuncu tepeden saat yönünde, ŞARJ mavi ters yönde, her biri çeyrek tur (kamera halkanın ölçeğini öğrendiyse Togg'unkiyle aynı ölçekte); alt yarı batarya (kameradan okunan Togg bataryası, dolu = yarım tur); ortada V8 devri, kesicide KESİCİ. |
 | Gösterge farkı | Araç göstergesi gerçek hızdan biraz fazla gösterir; ayardan (0 - +8 %) eşitlenir, 185 km/s kesici de buna göre çalışır. |
 | Araç modeli | 160 kW, 350 Nm, ~2200 kg, Cd 0,28, 235/50 R19, redüksiyon 10,5 (0-100 = 7,7 sn, resmi 7,6-7,8 sn). GÜÇ halkası motor mili gücüdür (tam gazda 160 kW), ŞARJ halkası 80 kW'a kadar rejen. İvme + direnç kuvvetleri, motor yüküne (gaz pedalına) çevrilir. |
-| Sanal motor | Tek uzun vites: 850 rpm rölanti → 7800 rpm @ 185 km/s, gaz verince devir fırlar (launch flare), 185'te kesici. |
+| Sanal motor | Kademesiz sanal otomatik şanzıman: devir hıza ve gaza bağlı. Hafif gazda araç gibi düşük devirde gezer (V8: 30 km/s ≈ 1450, 50 ≈ 1700, 100 ≈ 2850 dev/dk), gaz arttıkça devir kalkar (tam gazda 30 km/s ≈ 4300, 100 ≈ 6200), 185'te kesici. Egzoz sesi gaza orantılı: seyirde tam gazdan ~20 dB kısık, hafif gazda ~11-16 dB; gaz kesince patlamalar yine tam seviyede. |
 | Ses | AudioWorklet'te örnek başına sentez: 1-8-7-2-6-5-4-3 ateşleme sırası, bank başına ayrı manifold/egzoz borusu rezonansı, X-pipe, rölantide kam düzensizliği, yükle açılan susturucu. Gaz kesince gerçek patlama kayıtları (aşağıda), şiddeti "Patlama" ayarıyla. |
 
 ## Telefonda açmak

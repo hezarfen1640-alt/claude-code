@@ -928,7 +928,7 @@ function gpsHandRun({ SHAKE = 1, seed = 3, sigG = 0.15, outl = true, T = 40, imu
     maxRate = Math.max(maxRate, (r.rpm - prev) * 60); prev = r.rpm;
     if (t90 == null && r.rpm - r0 > 0.9 * (tgt.rpm - r0)) t90 = i / 60;
   }
-  check('gaz: yumuşak geçiş, devir birden fırlamaz', maxRate <= 3600 && t90 > 0.4 && t90 < 1.5,
+  check('gaz: yumuşak ama gecikmesiz geçiş', maxRate <= 6100 && t90 > 0.25 && t90 < 0.8,
     `${Math.round(r0)} → ${Math.round(tgt.rpm)} dev/dk, %90'a ${t90 && t90.toFixed(2)} sn, en hızlı ${Math.round(maxRate)} dev/dk/sn`);
 }
 

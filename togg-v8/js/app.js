@@ -668,8 +668,8 @@ function tick() {
   }
   if (!S.running) load = 0; // motor kapalı: gaz yemez
 
-  // gaz geçişleri yumuşak: hız 5-10 km/s artınca ses birden bağırmaz, gerçek bir hızlanma gibi toplar
-  const kl = 1 - Math.exp(-dt / (load > S.load ? 0.3 : 0.35));
+  // gaz geçişleri yumuşak ama gecikmesiz (~0,2 sn'de yarısı); ne kadar gaz olduğu halkadan gelir
+  const kl = 1 - Math.exp(-dt / (load > S.load ? 0.12 : 0.35));
   S.load += (load - S.load) * kl;
   S.kmh = kmh;
 

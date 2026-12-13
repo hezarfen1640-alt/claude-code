@@ -141,16 +141,16 @@ export class VirtualEngine {
 
     // Gaz tepkisi: devir gerçek bir motor gibi toplar (ani sıçrama yok), bırakınca biraz daha
     // yavaş düşer (motor freni hissi). Yükseliş en çok ~3500 dev/dk/sn.
-    const tau = target > this.rpm ? (this.rpm < E.idle ? 0.15 : 0.3) : 0.45;
+    const tau = target > this.rpm ? (this.rpm < E.idle ? 0.12 : 0.15) : 0.45;
     let dr = (target - this.rpm) * (1 - Math.exp(-dt / tau));
-    if (this.crank <= 0) dr = Math.min(dr, 3500 * dt);
+    if (this.crank <= 0) dr = Math.min(dr, 6000 * dt);
     this.rpm += dr;
     this.rpm = Math.min(this.rpm, E.limiter);
 
     // Ses için yük: gaza orantılı (hafif gazda kısık, tam gazda dolu), gaz kesikte 0 (patlamalar)
     const moving = kmh > 3;
     const target01 = l > 0.01 ? 0.06 + 0.94 * Math.pow(l, 0.9) : moving ? 0 : 0.06;
-    const tl = target01 > this.audioLoad ? 0.18 : 0.25;
+    const tl = target01 > this.audioLoad ? 0.08 : 0.25;
     this.audioLoad += (target01 - this.audioLoad) * (1 - Math.exp(-dt / tl));
     return { rpm: this.rpm, load: this.audioLoad, limiter: this.limiter };
   }

@@ -659,8 +659,8 @@ function tick() {
       // halka kısa süre önce gaz yok diyordu: ivme tahminine yalnız belirgin ivmede ve sınırlı güven
       load = Math.min(load, aLong > 1.2 ? 0.25 : 0.02);
     }
-    // dururken ya da sürünürken belirgin ivme yoksa gaz yok
-    if (v < 0.5 && aLong < 0.4) load = Math.min(load, 0);
+    // dururken ya da sürünürken belirgin ivme yoksa gaz yok (halka GÜÇ gösteriyorsa kalkıştır)
+    if (v < 0.5 && aLong < 0.4 && !(ringAge < 0.6 && C.pow > 3)) load = Math.min(load, 0);
     kmh = v * 3.6 * S.k;
     // kamera hızı tazeyse gösterilen hız odur (Togg ekranındaki sayı), gecikme kadar ivmeyle ileri alınır
     const ca = t - S.cam.spdT;

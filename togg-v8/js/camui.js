@@ -60,7 +60,7 @@ export class LiveView {
       c.beginPath(); pts.forEach(([x, y], i) => (i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y)))); c.closePath(); c.stroke();
       c.fillStyle = '#3ddc84';
       const top = pts.reduce((m, q) => (q[1] < m[1] ? q : m));
-      c.fillText(`${a.res.value} km/s · %${Math.round(a.res.conf * 100)}`, X(top[0]), Y(top[1]) - 6);
+      c.fillText(`${a.res.value} km/s · güven %${Math.round(a.res.conf * 100)}`, X(top[0]), Y(top[1]) - 6);
       const d = L.dial;
       if (d && cam.ref && cam.ref.g) {
         const [dx, dy] = V(d.cx, d.cy);

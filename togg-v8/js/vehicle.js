@@ -66,7 +66,8 @@ export function estimateLoad(aFwd, v, grade = 0) {
  * Tekerdeki güç = gaz · en yüksek çekiş kuvveti · hız -> gaz 0..1; rejende negatif.
  */
 export function ringLoad(pf, rf, v) {
-  const vv = Math.max(v, 2.5), cap = maxTractiveForce(vv) * vv;
+  // çok yavaşken küçük bir okuma hatası tam gaz olmasın: hız en az 4 m/s sayılır
+  const vv = Math.max(v, 4), cap = maxTractiveForce(vv) * vv;
   if (pf > 0) return clamp((pf * SPEC.powerW * SPEC.driveEff) / cap, 0, 1);
   if (rf > 0) return -clamp((rf * SPEC.powerW * SPEC.driveEff) / cap, 0, 1);
   return 0;
@@ -140,7 +141,7 @@ export class VirtualEngine {
     if (this.limiter) target = E.limiter;
 
     // Gaz tepkisi: devir gerçek bir motor gibi toplar (ani sıçrama yok), bırakınca biraz daha
-    // yavaş düşer (motor freni hissi). Yükseliş en çok ~3500 dev/dk/sn.
+    // yavaş düşer (motor freni hissi). Yükseliş en çok ~6000 dev/dk/sn.
     const tau = target > this.rpm ? (this.rpm < E.idle ? 0.12 : 0.15) : 0.45;
     let dr = (target - this.rpm) * (1 - Math.exp(-dt / tau));
     if (this.crank <= 0) dr = Math.min(dr, 6000 * dt);

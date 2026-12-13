@@ -1,7 +1,7 @@
 # T10X V8: Togg T10X V2 RWD için sanal egzoz sesi
 
-Telefonda çalışan bir web uygulaması (PWA). Togg hareket ettikçe gerçek egzoz
-kayıtlarından üretilen bir motor sesi çalar: gaz verince bağırır, gaz kesince patlar, 185 km/s'de
+Telefonda çalışan bir web uygulaması (PWA). Togg hareket ettikçe gerçek zamanlı
+sentezlenen bir motor sesi çalar: gaz verince bağırır, gaz kesince patlar, 185 km/s'de
 kesiciye dayanır. Vites geçişi yoktur. **Altı motor** seçilebilir (V8, V10, V12, Boxer-6,
 Wankel, jet + ard yakıcı); seçilen motor **canlı 3D modelde** devirle birlikte döner.
 
@@ -16,7 +16,7 @@ Wankel, jet + ard yakıcı); seçilen motor **canlı 3D modelde** devirle birlik
 | Wankel 2 rotor | Her rotor eksantrik mil turunda bir ateşler, uzun egzoz darbesi: "brap brap" | 9000 dev/dk, 13B |
 | Jet + ard yakıcı | 23 kanatlı fan "buzz-saw", türbin ıslığı, gaza 1-3 sn türbin gecikmesi; tam gazda ard yakıcı gürlemesi ve **ses duvarı patlaması** (N dalgası, ekranda MACH 1) | Spey 202 (ThrustSSC): LP 8393, HP 12484 dev/dk |
 
-Ateşleme aralıkları, sıraları ve devir sınırları gerçek motorlardan alındı. Pistonlu motorların sesi **gerçek egzoz kayıtlarından** gelir (aşağıda); kayıt yüklenemezse sentez çalar. Sentezde her silindirin egzoz
+Ateşleme aralıkları, sıraları ve devir sınırları gerçek motorlardan alındı. Ses sentezdir (gerçek kayıt yolu hazır ama şimdilik kapalı, aşağıda). Sentezde her silindirin egzoz
 darbesi farklı uzunlukta manifolddan, biraz farklı şiddette gelir; bu fark (silindire göre gecikme ve
 şiddet, yanmadan yanmaya titreşim) seste yarım/tam devir düzenlerinde alt tonlar üretir ve eşit
 ateşlemeli motorları "vızıltı" olmaktan çıkarır. Jetin tonları ve gürültüsü kulağı yormayacak şekilde
@@ -52,7 +52,7 @@ ard yakıcı alevi. Parmakla çevrilir; görünür değilken çizilmez (pil).
 | Gösterge farkı | Araç göstergesi gerçek hızdan biraz fazla gösterir; ayardan (0 - +8 %) eşitlenir, 185 km/s kesici de buna göre çalışır. |
 | Araç modeli | 160 kW, 350 Nm, ~2200 kg, Cd 0,28, 235/50 R19, redüksiyon 10,5 (0-100 = 7,7 sn, resmi 7,6-7,8 sn). GÜÇ halkası motor mili gücüdür (tam gazda 160 kW), ŞARJ halkası 80 kW'a kadar rejen. İvme + direnç kuvvetleri, motor yüküne (gaz pedalına) çevrilir. |
 | Sanal motor | Kademesiz sanal otomatik şanzıman: devir hıza ve gaza bağlı. Hafif gazda araç gibi düşük devirde gezer (V8: 30 km/s ≈ 1450, 50 ≈ 1700, 100 ≈ 2850 dev/dk), gaz arttıkça devir kalkar (tam gazda 30 km/s ≈ 4300, 100 ≈ 6200), 185'te kesici. Egzoz sesi gaza orantılı: seyirde tam gazdan ~20 dB kısık, hafif gazda ~11-16 dB; gaz kesince patlamalar yine tam seviyede. |
-| Ses | AudioWorklet'te örnek başına: gerçek kayıttaki egzoz darbeleri sanal devre göre yeniden dizilir (aşağıda), yükle açılan susturucu ve hafif sertleşme; tizlik yumuşatılır. Sentez yalnızca gazla gelen sertlik için düşük seviyede eklenir (kayıt yoksa tek başına çalar: ateşleme sırası, bank başına manifold/boru rezonansı, X-pipe, kam düzensizliği). Gaz bırakılınca patlamalar hemen değil, araç yavaşlarken 0,3-0,65 sn sonra başlar, düzensiz 0,15-0,6 sn arayla (ara sıra çift "pat-pat") gelir ve seyrekleşip söner; gaz geri gelince durur. Şiddeti "Patlama" ayarıyla. |
+| Ses | AudioWorklet'te örnek başına sentez: ateşleme sırası, bank başına manifold/egzoz borusu rezonansı, X-pipe, rölantide kam düzensizliği, yükle açılan susturucu. Gaz bırakılınca patlamalar hemen değil, araç yavaşlarken 0,3-0,65 sn sonra başlar, düzensiz 0,15-0,6 sn arayla (ara sıra çift "pat-pat") gelir ve seyrekleşip söner; gaz geri gelince durur. Şiddeti "Patlama" ayarıyla. |
 
 ## Telefonda açmak
 
@@ -81,7 +81,10 @@ Açtıktan sonra "Ana ekrana ekle" ile tam ekran uygulama gibi kullanılır.
 Not: Bluetooth hoparlör 150-250 ms gecikme ekleyebilir; en keskin gaz tepkisi
 telefon hoparlörü veya kablolu (AUX/USB) bağlantıyla olur.
 
-## Motor sesleri (gerçek kayıt)
+## Motor sesleri (gerçek kayıt, şimdilik kapalı)
+
+Bu yol `js/app.js` içindeki `USE_REAL` ile kapatıldı: aşağıdaki YouTube kaynaklı kayıtlardaki rüzgâr ve
+lastik sesi motor sesine karışıyordu. Temiz kayıtlarla `tools/build_engines.py` yeniden çalıştırılıp açılacak.
 
 Her motor için temiz bir rölanti (Wankel'de sabit devir) bölümü seçilir, her egzoz darbesinin yeri
 (periyot işareti) çıkarılır. Uygulama bu darbeleri 2 periyotluk Hann taneleri olarak alır ve sanal

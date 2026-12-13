@@ -504,10 +504,13 @@ async function loadPops() {
 
 // Gerçek egzoz kayıtları (Wikimedia Commons CC BY 3.0; tools/build_engines.py): seçilen motor
 // yüklenince sentezin yerini alır; yüklenemezse sentez sesi çalmaya devam eder.
+// Şimdilik kapalı: Commons kayıtlarındaki rüzgâr/lastik gürültüsü sese karışıyordu. Temiz kayıtlarla
+// banka yeniden üretilince true yapılacak.
+const USE_REAL = false;
 let realIx = null;
 const realLoaded = new Set();
 async function loadReal(id) {
-  if (!audio.ctx || realLoaded.has(id)) return;
+  if (!USE_REAL || !audio.ctx || realLoaded.has(id)) return;
   realLoaded.add(id);
   try {
     realIx = realIx || (await fetch(new URL('../sounds/engines.json', import.meta.url)).then((r) => r.json()));

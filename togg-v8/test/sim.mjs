@@ -1,7 +1,7 @@
 // node test/sim.mjs  — araç modeli, sensör füzyonu ve ses motoru testleri
 import { SPEC, simulateAccel, estimateLoad, VirtualEngine, maxTractiveForce, resistForce, totalMass } from '../js/vehicle.js';
 import { SpeedFusion, AxisLearner } from '../js/fusion.js';
-import { EngineDSP } from '../js/engine-dsp.js';
+import { EngineDSP, RealVoice } from '../js/engine-dsp.js';
 import { CalibrationBot, ArcScale, AccelBot } from '../js/bot.js';
 import { decideGlyph, clampG, DEFAULT_G, readNumber, glyphVector, glyphVariants, powerArc, pickSpeed, rankGroups, rotPoint, unrotPoint, localBinary, components, digitGroups, resample, anchorFrom, dialFromAnchor, plausibleRead, relativeDial, refineCircle, toGray } from '../js/screencam.js';
 import { ENGINES, engineById, firingHz } from '../js/engines.js';
@@ -147,7 +147,6 @@ const check = (name, ok, info) => {
       return Math.hypot(re, im) / (L.length - sr / 2);
     };
     const gF = goertzel(ff), gOff = goertzel(ff * 1.37);
-    if (name === 'overrun') check('patlama sıklığı', d.popCount >= 12 && d.popCount <= 60, `${d.popCount} patlama / 1,5 sn`);
     check(`ses ${name}`, !nan && peak < 1 && rms > 0.02, `rms ${rms.toFixed(3)} peak ${peak.toFixed(3)} ateşleme/komşu ${(gF / gOff).toFixed(1)}x`);
     // wav (16 bit stereo) dinlemek için
     const buf = Buffer.alloc(44 + L.length * 4);
@@ -497,6 +496,34 @@ const check = (name, ok, info) => {
     `1° GÜÇ = ${bot.k.toFixed(2)} W/kg (gerçek ${kTrue.toFixed(2)}), 1° ŞARJ = ${bot.kr.toFixed(2)} (gerçek ${krTrue.toFixed(2)}), ${bot.n} örnek`);
 }
 
+// gaz bırakınca patlamalar: hemen değil, yavaşlarken arayla
+{
+  const sr = 48000, first = [], gaps = [], counts = [];
+  let reThrottle = 0;
+  for (let k = 0; k < 30; k++) {
+    const d = new EngineDSP(sr), times = [];
+    d.set({ on: true, volume: 1, rpm: 5000, load: 1, pops: 0.85 });
+    d.rpm = 5000; d.on = 1; d.load = 1;
+    const tp = d.triggerPop.bind(d); let n = 0;
+    d.triggerPop = (a, b) => { times.push(n / sr); tp(a, b); };
+    const L = new Float32Array(128), R = new Float32Array(128);
+    for (n = 0; n < sr * 4; n += 128) {
+      if (n === sr) d.set({ load: 0, rpm: 3500 });          // 1. sn: gaz bırakıldı, devir düşüyor
+      if (k % 5 === 4 && n === Math.round(sr * 2.4 / 128) * 128) d.set({ load: 0.6 });   // bazen gaz geri
+      d.process(L, R);
+    }
+    const t = times.filter((x) => x >= 1);
+    if (k % 5 === 4) { reThrottle += times.filter((x) => x > 2.5).length; continue; }
+    if (t.length) first.push(t[0] - 1);
+    for (let i = 1; i < t.length; i++) gaps.push(t[i] - t[i - 1]);
+    counts.push(t.length);
+  }
+  const med = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1];
+  const fMin = Math.min(...first), gMed = med(gaps), cMed = med(counts);
+  check('patlama: gaz bırakınca hemen değil, yavaşlarken arayla', fMin >= 0.29 && med(first) < 0.7 && gMed > 0.15 && gMed < 0.6 && cMed >= 3 && cMed <= 12 && reThrottle === 0,
+    `ilk patlama ${fMin.toFixed(2)}-${Math.max(...first).toFixed(2)} sn sonra, aralık medyanı ${gMed.toFixed(2)} sn, 3 sn'de ${cMed} patlama, gaz geri gelince ${reThrottle}`);
+}
+
 // 5) Varsayılan gerçek patlama kütüphanesi (sounds/pops.wav + pops.json)
 {
   const ix = JSON.parse(readFileSync(new URL('../sounds/pops.json', import.meta.url)));
@@ -521,7 +548,7 @@ const check = (name, ok, info) => {
     maxVoices = Math.max(maxVoices, d.voices.length);
   }
   const peak = Math.max(...L.subarray(24000).map(Math.abs));
-  check('gerçek patlamalar çalınıyor', d.popCount >= 8 && maxVoices >= 2 && peak < 1 && L.every(Number.isFinite), `${d.popCount} patlama / 1,5 sn, tepe ${peak.toFixed(2)}, eşzamanlı ses ${maxVoices}`);
+  check('gerçek patlamalar çalınıyor', d.popCount >= 2 && maxVoices >= 1 && peak < 1 && L.every(Number.isFinite), `${d.popCount} patlama / 1,5 sn, tepe ${peak.toFixed(2)}, eşzamanlı ses ${maxVoices}`);
   writeFileSync(new URL('./out/overrun-real.wav', import.meta.url), (() => {
     const n = L.length, b = Buffer.alloc(44 + n * 2);
     b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
@@ -826,6 +853,58 @@ function gpsHandRun({ SHAKE = 1, seed = 3, sigG = 0.15, outl = true, T = 40, imu
   for (let i = 0; i < 15; i++) kf.update(i, i < 12 ? 15 : 15 - 4 * (i - 11), 0.3);
   check('GPS ivmesi: tek bozuk ölçüm bir ölçümde söner, gerçek fren hemen görünür', after < 0.2 && worst > -2.2 && brake[15] < -1.5 && brake[16] < -3.5 && brake[17] < -4.2 && kf.a < -3,
     `6 m/s sıçrama: en çok ${worst.toFixed(1)} m/s², 2 ölçüm sonra ${after.toFixed(2)}; 5 m/s² fren: ${brake[15].toFixed(1)}, ${brake[16].toFixed(1)}, ${brake[17].toFixed(1)} m/s²; Kalman ${kf.a.toFixed(1)}`);
+}
+
+// Gerçek egzoz kayıtları (sounds/engines.json): banka tutarlı, darbe hızı devri izliyor, ses temiz
+{
+  const SR = 48000;
+  const ix = JSON.parse(readFileSync(new URL('../sounds/engines.json', import.meta.url)));
+  const loadBank = (id) => {
+    const j = ix[id], b = readFileSync(new URL('../sounds/' + j.file, import.meta.url));
+    const n = (b.length - 44) / 2, src = new Float32Array(n);
+    for (let i = 0; i < n; i++) src[i] = b.readInt16LE(44 + 2 * i) / 32768;
+    const k = SR / j.sr, out = new Float32Array(Math.floor(n * k));
+    for (let i = 0; i < out.length; i++) {
+      const x = i / k, i0 = x | 0, f = x - i0;
+      out[i] = src[i0] * (1 - f) + src[Math.min(n - 1, i0 + 1)] * f;
+    }
+    return { id, data: out, marks: j.marks.map((m) => Math.round(m * k)), rpm: j.rpm };
+  };
+  const rms = (x) => Math.sqrt(x.reduce((a, v) => a + v * v, 0) / x.length);
+  for (const p of ENGINES.filter((e) => e.type !== 'jet')) {
+    const j = ix[p.id];
+    if (!j) { check(`gerçek kayıt ${p.id}`, false, 'bankada yok'); continue; }
+    const per = j.marks.slice(1).map((m, i) => m - j.marks[i]);
+    const mean = per.reduce((a, v) => a + v, 0) / per.length;
+    const spread = Math.max(...per.map((v) => Math.abs(v / mean - 1)));
+    check(`gerçek kayıt ${p.id}: periyot işaretleri`, j.marks.length > 100 && spread < 0.12 && j.credit && j.credit.license === 'CC BY 3.0',
+      `${j.marks.length} darbe, sapma ±%${(spread * 100).toFixed(1)}, ${j.credit.author}`);
+    const b = loadBank(p.id), srcRpm = b.rpm || p.idle;
+    // darbe hızı: saniyedeki darbe sayısı = devir / kayıt devri × kayıttaki darbe hızı
+    // (rölanti civarında kayıttaki doğal düzensizlik korunur: ±%5; yüksek devirde ±%1)
+    const errs = [];
+    for (const f of [0.7, 1, 2.5, 4, 6]) {
+      const v = new RealVoice(b.data, b.marks, srcRpm, SR, p.idle);
+      for (let i = 0; i < SR * 2; i++) v.sample(srcRpm * f);
+      errs.push(Math.abs(v.n / 2 / ((j.sr / mean) * f) - 1));
+    }
+    check(`gerçek kayıt ${p.id}: darbe hızı devri izliyor`, Math.max(...errs.slice(0, 2)) < 0.05 && Math.max(...errs.slice(2)) < 0.01, errs.map((e) => '%' + (e * 100).toFixed(1)).join(' '));
+    // motor yolunda: NaN yok, tepe < 1, rölanti < seyir < tam gaz
+    const d = new EngineDSP(SR);
+    d.set({ realBank: b }); d.set({ engine: p.id, on: true, volume: 0.8, pops: 0 });
+    const run = (rpm, load, sec) => {
+      d.set({ rpm, load }); const L = new Float32Array(SR * sec), R = new Float32Array(SR * sec);
+      for (let i = 0; i < L.length; i += 128) d.process(L.subarray(i, i + 128), R.subarray(i, i + 128));
+      return L.subarray(SR);
+    };
+    const a = run(p.idle, 0.05, 2), c = run(2500, 0.2, 2), w = run(6000, 1, 2);
+    const all = [a, c, w].flatMap((x) => Array.from(x));
+    let bad = false, pk = 0;
+    for (const v of all) { if (!Number.isFinite(v)) bad = true; else if (Math.abs(v) > pk) pk = Math.abs(v); }
+    const dB = (x) => 20 * Math.log10(rms(x));
+    check(`gerçek kayıt ${p.id}: temiz ve dinamik`, !bad && pk < 0.98 && dB(a) < dB(c) - 3 && dB(c) < dB(w) - 6 && d.real != null,
+      `rölanti ${dB(a).toFixed(1)} / seyir ${dB(c).toFixed(1)} / tam gaz ${dB(w).toFixed(1)} dB, tepe ${pk.toFixed(2)}`);
+  }
 }
 
 console.log(fails ? `\n${fails} test başarısız` : '\nTüm testler geçti');

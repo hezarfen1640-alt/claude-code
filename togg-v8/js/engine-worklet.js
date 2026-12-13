@@ -4,7 +4,11 @@ class V8Processor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.dsp = new EngineDSP(sampleRate);
-    this.port.onmessage = (e) => this.dsp.set(e.data);
+    this.port.onmessage = (e) => {
+      this.dsp.set(e.data);
+      // gerçek kayıt bankası hazır: ana iş parçacığına bildir
+      if (e.data.realBank) this.port.postMessage({ real: e.data.realBank.id });
+    };
   }
   process(_inputs, outputs) {
     const out = outputs[0];

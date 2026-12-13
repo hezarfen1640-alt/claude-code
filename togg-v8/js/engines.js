@@ -71,7 +71,7 @@ export const ENGINES = [
     heads: [[0.0024, -0.45, 0.6], [0.0024, -0.45, 0.6]],
     pipes: [[0.0106, -0.6, 0.5], [0.0106, -0.6, 0.5]],
     body: [[90, 0.9, 7], [380, 1.0, 4.5], [1250, 0.9, 2.5]],
-    raspHz: 1500, rasp: 1.3, lope: 0.38, xmix: 1, muff: 560, muffLoad: 3400, drive: 1.35,
+    raspHz: 1500, rasp: 1.3, lope: 0.38, xmix: 1, muff: 560, muffLoad: 3400, drive: 1.35, realGain: 1.6,
     idle: 1000, redline: 9000, limiter: 9200, limHz: 12, pops: 1.35, gain: 0.85,
   },
   {

@@ -1,7 +1,7 @@
 # T10X V8: Togg T10X V2 RWD için sanal egzoz sesi
 
-Telefonda çalışan bir web uygulaması (PWA). Togg hareket ettikçe gerçek zamanlı
-sentezlenen bir motor sesi çalar: gaz verince bağırır, gaz kesince patlar, 185 km/s'de
+Telefonda çalışan bir web uygulaması (PWA). Togg hareket ettikçe gerçek egzoz
+kayıtlarından üretilen bir motor sesi çalar: gaz verince bağırır, gaz kesince patlar, 185 km/s'de
 kesiciye dayanır. Vites geçişi yoktur. **Altı motor** seçilebilir (V8, V10, V12, Boxer-6,
 Wankel, jet + ard yakıcı); seçilen motor **canlı 3D modelde** devirle birlikte döner.
 
@@ -16,7 +16,7 @@ Wankel, jet + ard yakıcı); seçilen motor **canlı 3D modelde** devirle birlik
 | Wankel 2 rotor | Her rotor eksantrik mil turunda bir ateşler, uzun egzoz darbesi: "brap brap" | 9000 dev/dk, 13B |
 | Jet + ard yakıcı | 23 kanatlı fan "buzz-saw", türbin ıslığı, gaza 1-3 sn türbin gecikmesi; tam gazda ard yakıcı gürlemesi ve **ses duvarı patlaması** (N dalgası, ekranda MACH 1) | Spey 202 (ThrustSSC): LP 8393, HP 12484 dev/dk |
 
-Ateşleme aralıkları, sıraları ve devir sınırları gerçek motorlardan alındı; ses kayıt değil, sentezdir. Gerçek motorda her silindirin egzoz
+Ateşleme aralıkları, sıraları ve devir sınırları gerçek motorlardan alındı. Pistonlu motorların sesi **gerçek egzoz kayıtlarından** gelir (aşağıda); kayıt yüklenemezse sentez çalar. Sentezde her silindirin egzoz
 darbesi farklı uzunlukta manifolddan, biraz farklı şiddette gelir; bu fark (silindire göre gecikme ve
 şiddet, yanmadan yanmaya titreşim) seste yarım/tam devir düzenlerinde alt tonlar üretir ve eşit
 ateşlemeli motorları "vızıltı" olmaktan çıkarır. Jetin tonları ve gürültüsü kulağı yormayacak şekilde
@@ -52,7 +52,7 @@ ard yakıcı alevi. Parmakla çevrilir; görünür değilken çizilmez (pil).
 | Gösterge farkı | Araç göstergesi gerçek hızdan biraz fazla gösterir; ayardan (0 - +8 %) eşitlenir, 185 km/s kesici de buna göre çalışır. |
 | Araç modeli | 160 kW, 350 Nm, ~2200 kg, Cd 0,28, 235/50 R19, redüksiyon 10,5 (0-100 = 7,7 sn, resmi 7,6-7,8 sn). GÜÇ halkası motor mili gücüdür (tam gazda 160 kW), ŞARJ halkası 80 kW'a kadar rejen. İvme + direnç kuvvetleri, motor yüküne (gaz pedalına) çevrilir. |
 | Sanal motor | Kademesiz sanal otomatik şanzıman: devir hıza ve gaza bağlı. Hafif gazda araç gibi düşük devirde gezer (V8: 30 km/s ≈ 1450, 50 ≈ 1700, 100 ≈ 2850 dev/dk), gaz arttıkça devir kalkar (tam gazda 30 km/s ≈ 4300, 100 ≈ 6200), 185'te kesici. Egzoz sesi gaza orantılı: seyirde tam gazdan ~20 dB kısık, hafif gazda ~11-16 dB; gaz kesince patlamalar yine tam seviyede. |
-| Ses | AudioWorklet'te örnek başına sentez: 1-8-7-2-6-5-4-3 ateşleme sırası, bank başına ayrı manifold/egzoz borusu rezonansı, X-pipe, rölantide kam düzensizliği, yükle açılan susturucu. Gaz kesince gerçek patlama kayıtları (aşağıda), şiddeti "Patlama" ayarıyla. |
+| Ses | AudioWorklet'te örnek başına: gerçek kayıttaki egzoz darbeleri sanal devre göre yeniden dizilir (aşağıda), yükle açılan susturucu ve hafif sertleşme; tizlik yumuşatılır. Sentez yalnızca gazla gelen sertlik için düşük seviyede eklenir (kayıt yoksa tek başına çalar: ateşleme sırası, bank başına manifold/boru rezonansı, X-pipe, kam düzensizliği). Gaz bırakılınca patlamalar hemen değil, araç yavaşlarken 0,3-0,65 sn sonra başlar, düzensiz 0,15-0,6 sn arayla (ara sıra çift "pat-pat") gelir ve seyrekleşip söner; gaz geri gelince durur. Şiddeti "Patlama" ayarıyla. |
 
 ## Telefonda açmak
 
@@ -80,6 +80,28 @@ Açtıktan sonra "Ana ekrana ekle" ile tam ekran uygulama gibi kullanılır.
 
 Not: Bluetooth hoparlör 150-250 ms gecikme ekleyebilir; en keskin gaz tepkisi
 telefon hoparlörü veya kablolu (AUX/USB) bağlantıyla olur.
+
+## Motor sesleri (gerçek kayıt)
+
+Her motor için temiz bir rölanti (Wankel'de sabit devir) bölümü seçilir, her egzoz darbesinin yeri
+(periyot işareti) çıkarılır. Uygulama bu darbeleri 2 periyotluk Hann taneleri olarak alır ve sanal
+devrin ateşleme aralığıyla, kayıttaki sırasıyla üst üste ekler (TD-PSOLA). Darbenin biçimi, yani
+boru ve susturucunun rezonansları korunur, yalnızca ateşleme hızı değişir; kayıt hızlandırılmadığı için
+"arı sesi" olmaz. Rölantideki doğal düzensizlik düşük devirde kalır, devir arttıkça aralıklar eşitlenir.
+Seviye: darbe enerjisi sabit, darbe sayısı devirle artar. Kayıtlar Wikimedia Commons'tan,
+hepsi [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) (YouTube'dan aktarılmış):
+
+| Motor | Kayıt | Yazar |
+| --- | --- | --- |
+| V8 | [Chevrolet Corvette C6 Z06 - engine and exhaust sound](https://commons.wikimedia.org/wiki/File:Chevrolet_Corvette_C6_Z06_-_engine_and_exhaust_sound_(YouTube_N3I-54kjT7I).opus) | Neighborhood Car Reviews |
+| V10 | [BMW M5 E60 - engine and exhaust sound](https://commons.wikimedia.org/wiki/File:BMW_M5_E60_-_engine_and_exhaust_sound_(YouTube_lFomO9-3vdM).opus) | asTUBE |
+| V12 | [Ferrari 812 Superfast - engine and exhaust sound](https://commons.wikimedia.org/wiki/File:Ferrari_812_Superfast_-_engine_and_exhaust_sound_(YouTube_UbQ5e4z5WXc).opus) | Hungarian Supercar Spotters |
+| Boxer-6 | [Porsche 911 GT3 (992) with Fi Exhaust - engine and exhaust sound](https://commons.wikimedia.org/wiki/File:Porsche_911_GT3_(992)_with_Fi_Exhaust_-_engine_and_exhaust_sound_(YouTube_-ZK8A1PT-4k).opus) | CARSMANIA |
+| Wankel | [Mazda RX-8 - engine and exhaust sound](https://commons.wikimedia.org/wiki/File:Mazda_RX-8_-_engine_and_exhaust_sound_(YouTube_u-Lc2Nt3OR8).opus) | cz125cz125 |
+
+Kayıtlardan yalnızca birkaç saniyelik bölümler kesilip seviyesi ayarlandı (değişiklik yapıldı).
+`tools/build_engines.py` kayıtları indirir, bölümü keser, periyot işaretlerini bulur ve
+`sounds/eng-*.wav` (16 kHz) + `sounds/engines.json` (işaretler, atıf) üretir.
 
 ## Patlama sesleri
 
@@ -110,6 +132,8 @@ arka plan uğultusunu doğal bir sönümle temizler ve `sounds/pops.wav` + `soun
 - `js/fusion.js`: Kalman filtresi, eksen öğrenme, eğim
 - `js/engine-dsp.js` + `js/engine-worklet.js` + `js/audio.js`: motor ve jet ses sentezi
 - `sounds/pops.wav`, `sounds/pops.json`: varsayılan gerçek patlama kütüphanesi
+- `sounds/eng-*.wav`, `sounds/engines.json`: gerçek egzoz kayıtlarından motor ses bankası
+- `tools/build_engines.py`: motor ses bankasını Wikimedia Commons CC BY 3.0 kayıtlarından üretir
 - `tools/build_pops.py`: kütüphaneyi Freesound CC0 kayıtlarından üretir
 - `tools/digit-data.html`, `tools/train_digits.mjs`, `tools/train_digits.py`: rakam ağının eğitim verisi (tarayıcıda, uygulamanın kendi görüntü işlemesiyle) ve numpy eğitimi
 
@@ -121,7 +145,7 @@ node togg-v8/test/sim.mjs
 
 0-100 süresi, son hız, sensör füzyonu (eğik telefon, sapmalı/gürültülü ivmeölçer,
 gecikmeli GPS), kalibrasyon botu (ölçek/sapma hatalı ve ters takılı sensör), kameradan rakam okuma, GÜÇ/ŞARJ halkası okuma, serbest tutulan telefonda hızın batarya yüzdesiyle karışmaması, "km/s" harfinin rakam sanılmaması, yatay/ters tutuş, ivme botu (yavaşken az gaz, fren algılama, halka bağını öğrenme), halkanın bilinmeyen tam ölçeğini öğrenme, motor kapalıyken
-gaz kilidi, ses motoru (rölanti, seyir, tam gaz, kesici, patlama), her motorun ateşleme frekansı,
+gaz kilidi, ses motoru (rölanti, seyir, tam gaz, kesici, patlama; patlamaların gaz bırakıldıktan sonra arayla gelmesi), gerçek kayıt bankası (darbe hızının devri izlemesi, temiz çıkış, rölanti < seyir < tam gaz), her motorun ateşleme frekansı,
 jet türbin gecikmesi / ard yakıcı / ses duvarı, elde tutma füzyonu (0-6 m/s² el sarsıntısı, telefon
 ±15° dönerken), kamerasız elde GPS + ivmeölçer füzyonu (sarsıntı 0-6 m/s², temiz ve %4 bozuk GPS; eski yöntemden kötü olmaması, sahte fren) ve tek bozuk GPS ölçümü, yapay zekânın rakam olmayanı reddetmesi kontrol edilir;
 örnek sesler `togg-v8/test/out/*.wav` olarak yazılır.

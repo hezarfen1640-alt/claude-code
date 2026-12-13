@@ -341,6 +341,7 @@ function setEngine(id) {
   try { localStorage.setItem('togg-v8-engine', prof.id); } catch (_) {}
   engine.setProfile(prof);
   audio.send({ engine: prof.id });
+  loadReal(prof.id);
   e3d.setEngine(prof);
   $('engBtn').textContent = prof.short;
   for (const b of $('engList').children) b.setAttribute('aria-pressed', String(b.dataset.id === prof.id));
@@ -501,6 +502,27 @@ async function loadPops() {
   popsLoaded = true;
 }
 
+// Gerçek egzoz kayıtları (Wikimedia Commons CC BY 3.0; tools/build_engines.py): seçilen motor
+// yüklenince sentezin yerini alır; yüklenemezse sentez sesi çalmaya devam eder.
+let realIx = null;
+const realLoaded = new Set();
+async function loadReal(id) {
+  if (!audio.ctx || realLoaded.has(id)) return;
+  realLoaded.add(id);
+  try {
+    realIx = realIx || (await fetch(new URL('../sounds/engines.json', import.meta.url)).then((r) => r.json()));
+    const b = realIx[id];
+    if (!b) return;
+    const buf = await fetch(new URL('../sounds/' + b.file, import.meta.url)).then((r) => r.arrayBuffer());
+    const dec = await audio.ctx.decodeAudioData(buf);
+    const k = dec.sampleRate / b.sr;
+    audio.send({ realBank: { id, data: dec.getChannelData(0), marks: b.marks.map((m) => Math.round(m * k)), rpm: b.rpm } });
+  } catch (e) {
+    realLoaded.delete(id);
+    console.warn('Motor kaydı yüklenemedi, sentez kullanılıyor', e);
+  }
+}
+
 function setRunning(on) {
   S.running = on;
   $('start').textContent = on ? 'MOTORU DURDUR' : 'MOTORU ÇALIŞTIR';
@@ -526,6 +548,7 @@ $('start').onclick = async () => {
     engine.start();
     setRunning(true);
     audio.send({ on: true, volume: S.vol, pops: S.pops, engine: prof.id });
+    loadReal(prof.id);
     msg(S.mode === 'garage' ? 'Garaj: pedala basılı tut.' : 'Telefonu tutucuya sabitle ve sür; bot ilk hızlanmalarda kalibre eder.');
   } else {
     setRunning(false);
@@ -691,6 +714,6 @@ setEngine(prof.id);
 try { const pg = localStorage.getItem('togg-v8-page'); if (pg && TABS[pg]) showPage(pg); } catch (_) {}
 
 // test/hata ayıklama: ?debug ile iç durum konsoldan okunabilir
-if (/[?&]debug/.test(location.search)) window.__v8 = { S, cam, live, bot, accelBot, arcPow, arcReg, fusion, axis, engine, hf, e3d, setEngine, showPage, gpsAccel, get prof() { return prof; } };
+if (/[?&]debug/.test(location.search)) window.__v8 = { S, cam, live, bot, accelBot, arcPow, arcReg, fusion, axis, engine, hf, e3d, setEngine, showPage, gpsAccel, audio, get prof() { return prof; } };
 
 requestAnimationFrame(tick);

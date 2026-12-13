@@ -82,6 +82,71 @@ class Pipe {
 }
 
 
+/**
+ * Gerçek kayıttan motor sesi (TD-PSOLA): rölanti kaydındaki her periyot işaretinde 2 periyotluk
+ * Hann tanesi (tek egzoz darbesi ve borudaki çınlaması) alınır ve sanal devrin ateşleme
+ * aralığıyla, kayıttaki sırasıyla üst üste eklenir. Darbe biçimi (boru/susturucu rezonansları)
+ * korunur, yalnızca ateşleme hızı değişir; gerçek motordaki gibi. Kayıt sonunda ilk yarıdan
+ * rastgele bir darbeye atlanır (döngü duyulmasın). Seviye: darbe enerjisi sabit, darbe sayısı
+ * devirle artar (güç ~ devir); otomatik kazanç bunu tutturur.
+ */
+const HANN = new Float32Array(1025).map((_, i) => 0.5 + 0.5 * Math.cos((Math.PI * i) / 1024));
+export class RealVoice {
+  constructor(data, marks, srcRpm, sr = 48000, lvlRpm = srcRpm) {
+    this.d = data; this.m = marks; this.srcRpm = srcRpm;
+    this.lvlK = srcRpm / lvlRpm;   // kaynağın kendi seviyesi bu devirde (rölanti)
+    this.j = 1; this.next = 0;
+    this.g = [];         // etkin taneler {c, f, L, R, t, a, b}
+    this.maxOv = 12;     // en fazla üst üste tane (yüksek devirde tane kısalır)
+    this.gainJ = 1;      // sonraki tanelere uygulanacak şiddet (burble/kesici)
+    this.jit = 0.08;     // yanmadan yanmaya rastgele fark
+    let e = 0;
+    for (let i = marks[0]; i < marks[marks.length - 1]; i++) e += data[i] * data[i];
+    this.ref = e / Math.max(1, marks[marks.length - 1] - marks[0]);
+    this.pw = this.ref; this.agc = 1;
+    this.kPw = 1 - Math.exp(-1 / (sr * 0.12));
+    this.kAgc = 1 - Math.exp(-1 / (sr * 0.05));
+    this.r = 1; this.n = 0;   // n: üretilen darbe sayısı
+    this.kDc = Math.exp((-2 * Math.PI * 25) / sr); this.x1 = this.y1 = this.x2 = this.y2 = 0;
+    this.Tm = (marks[marks.length - 1] - marks[0]) / (marks.length - 1);
+  }
+  sample(rpm) {
+    const m = this.m, N = m.length;
+    if (--this.next <= 0) {
+      if (++this.j >= N - 1) this.j = 1 + Math.floor(Math.random() * (N / 2));
+      const j = this.j, T = m[j + 1] - m[j], Tp = m[j] - m[j - 1];
+      const r = (this.r = Math.max(0.15, rpm / this.srcRpm));
+      // rölantideki doğal düzensizlik (lope) düşük devirde korunur; devir arttıkça krank hızı
+      // düzgünleşir, ateşleme aralıkları eşitlenir (aksi halde yüksek devirde uğultu olur)
+      const To = (this.Tm + (T - this.Tm) * Math.max(0, 1 - (r - 1) / 1.5)) / r;
+      const cap = 0.5 * this.maxOv * To;
+      // tane başlangıcı kesirli: ateşleme anı örnek ızgarasına yuvarlanmasın
+      if (this.g.length < this.maxOv + 4) {
+        this.g.push({ c: m[j], f: -this.next, L: Math.min(Tp, cap), R: Math.min(T, cap), t: -Math.min(Tp, cap),
+          a: 1 + this.jit * (Math.random() * 2 - 1), b: this.gainJ });
+      }
+      this.next += To;
+      this.n++;
+    }
+    let s = 0, s2 = 0;
+    const d = this.d, gs = this.g;
+    for (let k = gs.length - 1; k >= 0; k--) {
+      const o = gs[k], t = o.t + o.f, x = o.c + t, i0 = x | 0, fr = x - i0;
+      const w = t < 0 ? HANN[Math.min(1024, ((-t / o.L) * 1024) | 0)] : HANN[Math.min(1024, ((t / o.R) * 1024) | 0)];
+      const v = (d[i0] + (d[i0 + 1] - d[i0]) * fr) * w * o.a;
+      s += v; s2 += v * o.b;
+      if (++o.t >= o.R) gs.splice(k, 1);
+    }
+    // DC/çok alçak frekans engeli (yüksek devirde üst üste binen uzun darbeler kayma yapar)
+    const hp = s - this.x1 + this.kDc * this.y1; this.x1 = s; this.y1 = hp;
+    const hp2 = s2 - this.x2 + this.kDc * this.y2; this.x2 = s2; this.y2 = hp2;
+    this.pw += (hp * hp - this.pw) * this.kPw;
+    const want = Math.min(4, Math.max(0.3, Math.sqrt((this.ref * this.r * this.lvlK) / (this.pw + 1e-9))));
+    this.agc += (want - this.agc) * this.kAgc;
+    return hp2 * this.agc;
+  }
+}
+
 export class EngineDSP {
   constructor(sr) {
     this.sr = sr;
@@ -99,6 +164,9 @@ export class EngineDSP {
     this.muff = new SVF();
     this.muffR = new SVF();
     this.jet = null;
+    this.banks = {};      // gerçek kayıt bankaları {motor: {data, marks, rpm}}
+    this.real = null;
+    this.realLp = new SVF();
     this.setEngine(ENGINES[0]);
     // patlama yolu: egzozda yanan yakıt -> tek basınç darbesi + kısa boru çınlaması
     this.popPipe = new Pipe(sr, 0.0064, -0.55, 0.55);
@@ -120,8 +188,8 @@ export class EngineDSP {
     this.lastBoom = -1;
     this.voices = [];     // çalan kayıt sesleri {buf, pos, rate, gain}
     this.lastSmp = -1;
-    this.burst = 0;       // seri patlamada kalan adet
-    this.burstGap = 0;
+    this.popWait = 0;     // gaz bırakıldıktan sonra ilk patlamaya kalan süre
+    this.popNext = 0;     // sonraki patlamaya kalan süre
     this.kCrack = Math.exp(-1 / (sr * 0.0018));
     this.ctr = 0;
     this.kSmooth = 1 - Math.exp(-1 / (sr * 0.018));
@@ -140,6 +208,8 @@ export class EngineDSP {
     for (const a of this.pPh) a.fill(2);
     if (prof.type === 'jet') { this.jet = new JetVoice(sr, prof); return; }
     this.jet = null;
+    const bk = this.banks[prof.id];
+    this.real = bk ? new RealVoice(bk.data, bk.marks, bk.rpm || prof.idle, sr, prof.idle) : null;
     this.head = prof.heads.map(([d, fb, dm]) => new Pipe(sr, d, fb, dm));
     this.pipe = prof.pipes.map(([d, fb, dm]) => new Pipe(sr, d, fb, dm));
     this.body = prof.body.map(([f, q, db]) => new Biquad().peak(sr, f, q, db));
@@ -164,6 +234,11 @@ export class EngineDSP {
       this.popLevel = Math.max(0, Math.min(1, p.pops));
       this.popDur = 2 + 2 * this.popLevel;
     }
+    if (p.realBank) {
+      const b = p.realBank;
+      this.banks[b.id] = b;
+      if (b.id === this.prof.id) this.setEngine(this.prof);
+    }
     if (p.boom && this.jet) this.jet.sonicBoom();
   }
 
@@ -184,22 +259,8 @@ export class EngineDSP {
       amp *= 0.06;
       if (L > 0 && gapS > 0.045 && Math.random() < 0.22 * L) this.popShot(L);
     } else if (L > 0 && this.load < 0.08 && this.popTimer > 0 && this.rpm > 1600) {
-      // gaz kesik: düzensiz burble + anti-lag patlama serileri
-      const frac = this.popTimer / this.popDur;
+      // gaz kesik: düzensiz burble (patlamaların kendisi process() içinde zamanlanır)
       amp *= 0.22 + 0.45 * Math.random();
-      if (this.burst > 0 && gapS > this.burstGap) {
-        this.burst--;
-        this.popShot(L);
-      } else {
-        // patlama/sn (gerçek kayıtların kendi kuyruğu olduğu için biraz daha seyrek)
-        const rate = L * (6 + 18 * frac) * Math.min(1, (this.rpm - 1500) / 1500) * (this.samples.length ? 0.6 : 1);
-        const firingHz = ((this.rpm / 60) * P.fire.length) / 2;
-        if (gapS > (this.samples.length ? 0.05 : 0.03) && Math.random() < rate / firingHz) {
-          this.popShot(L);
-          // seri: 2-4 patlama art arda (ra-ta-ta)
-          if (Math.random() < 0.45 * L) this.burst = 1 + Math.floor(Math.random() * 3);
-        }
-      }
     }
 
     const ph = this.pPh[b], pa = this.pAmp[b];
@@ -212,13 +273,30 @@ export class EngineDSP {
     pa[slot] = amp * (P.pw ? P.pw[c] : 1);
   }
 
-  /** Tek patlama: büyük "BAM" ya da orta "pat" */
-  popShot(L) {
-    const big = Math.random() < 0.15 + 0.35 * L;
+  /** Tek patlama: büyük "BAM" ya da orta "pat"; fade: yavaşladıkça sönümlenir */
+  popShot(L, fade = 1) {
+    const big = Math.random() < (0.1 + 0.3 * L) * fade;
     const a = big ? 1.2 + 0.4 * Math.random() : 0.5 + 0.4 * Math.random();
-    // gerçek anti-lag serilerinde patlamalar ~60-130 ms arayla gelir
-    this.burstGap = this.samples.length ? 0.06 + 0.07 * Math.random() : 0.03 + 0.035 * Math.random();
-    this.triggerPop(a * (0.4 + 0.6 * L), big);
+    this.triggerPop(a * (0.4 + 0.6 * L) * fade, big);
+  }
+
+  /**
+   * Gaz kesilince patlamalar: hemen değil, araç yavaşlarken (0,3-0,65 sn sonra başlar), düzensiz
+   * 0,15-0,6 sn arayla, ara sıra çift "pat-pat"; zamanla seyrekleşip söner. Gaz geri gelince durur.
+   */
+  overrunPops(L) {
+    const dt = 1 / this.sr;
+    if (this.load > 0.15) { this.popTimer = 0; return; }
+    if (this.popTimer <= 0) return;
+    this.popTimer -= dt;
+    if (this.popWait > 0) { this.popWait -= dt; return; }
+    if (!(L > 0) || this.load >= 0.08 || this.rpm < 1500 || this.cut) return;
+    this.popNext -= dt;
+    if (this.popNext > 0) return;
+    const frac = Math.max(0, this.popTimer / this.popDur);
+    this.popShot(L, 0.45 + 0.55 * frac);
+    this.popNext = Math.random() < 0.25 * L ? 0.07 + 0.05 * Math.random()
+      : ((0.15 + 0.45 * Math.random()) * (1.25 - 0.4 * L)) / (0.5 + 0.5 * frac);
   }
 
   /** Kayıttan bir patlama çal (aynısını art arda seçme), hafif perde/şiddet farkıyla */
@@ -288,8 +366,10 @@ export class EngineDSP {
       if (this.load < 0.08 && this.loadPeak > 0.2 && this.rpm > 2000) {
         this.popTimer = this.popDur;
         this.loadPeak = 0;
+        this.popWait = 0.3 + 0.35 * Math.random();
+        this.popNext = 0;
       }
-      if (this.popTimer > 0) this.popTimer -= 1 / sr;
+      this.overrunPops(Math.min(1, this.popLevel * P.pops));
 
       const dDeg = (rpm * 6) / sr;
       this.deg += dDeg;
@@ -305,6 +385,7 @@ export class EngineDSP {
         const fc = P.muff + P.muffLoad * Math.pow(this.load, 0.8) + 0.45 * this.rpm;
         this.muff.set(sr, fc, 0.85);
         this.muffR.set(sr, fc * 0.92, 0.85);
+        this.realLp.set(sr, 1500 + 1300 * this.load, 0.6);
       }
 
       const dPh = dDeg / this.pulseDeg;
@@ -340,7 +421,22 @@ export class EngineDSP {
       const drive = (1.2 + 2.6 * this.load + 0.6 * rpmN) * P.drive;
       const sat = Math.tanh(mid * drive * 0.9) / Math.tanh(drive * 0.9);
 
-      const side = (y0 - y1) * 0.12;
+      // gerçek kayıt: ana motor sesi; sentez yalnızca yükle gelen sertlik için hafifçe eklenir
+      let side = (y0 - y1) * 0.12;
+      let eng = sat;
+      if (this.real) {
+        const rv = this.real;
+        const burble = this.popTimer > 0 && this.load < 0.08 && this.rpm > 1600;
+        rv.gainJ = this.cut ? 0.08 : burble ? 0.45 : 0.75 + 0.25 * Math.min(1, this.load * 2);
+        rv.jit = burble ? 0.55 : 0.08;
+        const x = rv.sample(rpm) * 1.25 * (P.realGain || 1) * (1 + 1.5 * this.load);
+        const rd = 1 + 0.8 * this.load;
+        // gerçek kayıttaki yüksek frekans (rüzgâr, mekanik cızırtı) yumuşatılır: tiz değil dolgun
+        const rs = this.realLp.lp(Math.tanh(x * rd) / Math.sqrt(rd));
+        const ks = 0.06 + 0.14 * this.load * rpmN;
+        eng = rs + sat * ks;
+        side *= ks;
+      }
       // kayıttan patlamalar susturucuyu baypas eder
       let smp = 0;
       for (let v = this.voices.length - 1; v >= 0; v--) {
@@ -353,8 +449,8 @@ export class EngineDSP {
       crack += smp;
       // egzoz seviyesi gaza bağlı: hafif gazda/seyirde kısık (−4 dB), tam gazda tam (patlamalar hariç)
       const lvl = 0.6 + 0.4 * this.load;
-      let l = this.muff.lp(sat + side) * lvl + crack;
-      let r = this.muffR.lp(sat - side) * lvl + crack * 0.9;
+      let l = this.muff.lp(eng + side) * lvl + crack;
+      let r = this.muffR.lp(eng - side) * lvl + crack * 0.9;
       l = this.outHp.run(l);
       r = this.outHpR.run(r);
 

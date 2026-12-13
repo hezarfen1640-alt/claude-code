@@ -518,6 +518,16 @@ export function digitGroups(comps, w, h, minH = 7) {
     });
     if (!word) groups.push({ ...box, h: gh, count: g.length });
   }
+  // bulanık/titrek karede yan yana rakamlar tek lekeye kaynaşır ("78" tek şekil): genişliğinden
+  // 2-3 rakamlık aday olarak eklenir; okuma (segmentDigits) en az mürekkepli sütunlardan böler
+  for (const b of comps) {
+    const bw = b.x1 - b.x0 + 1, bh = b.y1 - b.y0 + 1, fill = b.n / (bw * bh);
+    if (bh < minH + 2 || bh > 0.75 * h || bw <= 1.0 * bh || bw > 2.3 * bh || fill < 0.3 || fill > 0.85) continue;
+    const k = Math.round(bw / (0.62 * bh));
+    if (k < 2 || k > 3) continue;
+    if (groups.some((g) => b.x0 < g.x1 && b.x1 > g.x0 && b.y0 < g.y1 && b.y1 > g.y0)) continue;
+    groups.push({ x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1, h: bh, count: k, fused: true });
+  }
   return groups.sort((a, b) => b.h - a.h);
 }
 
@@ -836,7 +846,8 @@ export class ScreenCam {
     this.rot = 0; this.lock = null;
     try { localStorage.removeItem(REF_KEY); } catch (_) {}
   }
-  get locked() { return !!(this.lock && performance.now() / 1000 - this.lock.t < 0.6); }
+  // kilit göstergesi: tek tük okunamayan kare (titreme, parlama) çerçeveyi turuncuya çevirmesin
+  get locked() { return !!(this.lock && performance.now() / 1000 - this.lock.t < 1.5); }
 
   loadRef() {
     try {
@@ -942,14 +953,51 @@ export class ScreenCam {
     this.sCtx.drawImage(src, x, y, w, h, 0, 0, sw, sh);
     const res = readNumber(toGray(this.sCtx.getImageData(0, 0, sw, sh).data, sw * sh), sw, sh, this.T);
     if (!res) return null;
-    return { res, crop: { x, y, w, h, sw, sh }, ...anchorFrom(res.boxes, x, y, w / sw, h / sh) };
+    const bw = (Math.max(...res.boxes.map((q) => q.x1)) + 1 - Math.min(...res.boxes.map((q) => q.x0))) * (w / sw);
+    return { res, crop: { x, y, w, h, sw, sh }, bw, ...anchorFrom(res.boxes, x, y, w / sw, h / sh) };
+  }
+
+  /**
+   * Kilitli yeri doğrudan oku (aday aramadan): bulanık/titrek karede yerel eşik rakamları
+   * kaybedebilir, kırpıntının kendi eşiği (Otsu) bulur. rotA: eğim düzeltmesi (radyan).
+   */
+  readLocked(src, L, rotA) {
+    const sh = 64, k = sh / (1.9 * L.h), cw = (L.bw || L.h * 1.4) + 1.0 * L.h;
+    const sw = Math.max(16, Math.min(220, Math.round(cw * k)));
+    if (this.sCv.width !== sw || this.sCv.height !== sh) { this.sCv.width = sw; this.sCv.height = sh; }
+    const c = this.sCtx;
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.fillStyle = '#000'; c.fillRect(0, 0, sw, sh);
+    c.setTransform(k, 0, 0, k, sw / 2, sh / 2);
+    c.rotate(-rotA);
+    c.drawImage(src, -L.cx, -L.cy);
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    const gray = toGray(c.getImageData(0, 0, sw, sh).data, sw * sh);
+    // rakam bandının dışını (altındaki "km/s", yandaki kadran yayı) arka planla ört: bulanıkta
+    // rakamlara kaynaşıp okumayı bozmasınlar
+    const bandY = Math.round(0.62 * L.h * k), bandX = Math.round(((L.bw || L.h * 1.4) / 2 + 0.3 * L.h) * k);
+    const row0 = Math.max(0, Math.round(sh / 2 - bandY)), row1 = Math.min(sh, Math.round(sh / 2 + bandY));
+    const col0 = Math.max(0, Math.round(sw / 2 - bandX)), col1 = Math.min(sw, Math.round(sw / 2 + bandX));
+    const bg = [];
+    for (let x = 0; x < sw; x++) bg.push(gray[x], gray[(sh - 1) * sw + x]);
+    bg.sort((p, q) => p - q);
+    const b0 = bg[bg.length >> 1];
+    for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) if (y < row0 || y >= row1 || x < col0 || x >= col1) gray[y * sw + x] = b0;
+    const res = readNumber(gray, sw, sh, this.T);
+    if (!res) return null;
+    const bx = res.boxes, x0 = Math.min(...bx.map((q) => q.x0)), x1 = Math.max(...bx.map((q) => q.x1)) + 1;
+    const y0 = Math.min(...bx.map((q) => q.y0)), y1 = Math.max(...bx.map((q) => q.y1)) + 1;
+    const hs = bx.map((q) => q.y1 - q.y0 + 1).sort((p, q) => p - q);
+    const ox = ((x0 + x1) / 2 - sw / 2) / k, oy = ((y0 + y1) / 2 - sh / 2) / k;
+    const cs = Math.cos(rotA), sn = Math.sin(rotA);
+    return { res, bw: (x1 - x0) / k, h: hs[hs.length >> 1] / k, cx: L.cx + cs * ox - sn * oy, cy: L.cy + sn * ox + cs * oy, ang: rotA, locked: true };
   }
 
   /** Hız rakamını görüntünün herhangi bir yerinde bulur (telefon serbestçe tutulabilir) */
   detect(src, t) {
     const [W, H] = this.size(src);
     const light = this.ref ? this.ref.light : true;
-    const L = this.lock && t - this.lock.t < 0.6 ? this.lock : null;
+    const L = this.lock && t - this.lock.t < 1.5 ? this.lock : null;
     if (L) {
       // son yerin çevresi: daha hızlı ve daha keskin (batarya yüzdesi bu bölgeye girmez)
       const rw = Math.min(W, L.h * 10), rh = Math.min(H, L.h * 4.5);
@@ -958,6 +1006,13 @@ export class ScreenCam {
       for (const c of k.slice(0, 4)) {
         const a = this.readAt(src, c);
         if (a && plausibleRead(a.res, c.count) && a.h > 0.5 * c.h) return a;
+      }
+      // aday çıkmadı (bulanıklık, eğim): son yeri doğrudan, birkaç eğimle oku
+      const t0 = performance.now();
+      for (const da of [0, 0.1, -0.1, 0.2, -0.2]) {
+        if (performance.now() - t0 > 8) break;
+        const a = this.readLocked(src, L, (L.ang || 0) + da);
+        if (a && plausibleRead(a.res, a.res.boxes.length) && (!L.n || a.res.boxes.length >= L.n - 1) && a.h > 0.6 * L.h && a.h < 1.5 * L.h) return a;
       }
     }
     // tüm kare: pencere, havalandırma gibi büyük şekiller de aday çıkar; çok sayılı olanlar önce.
@@ -980,6 +1035,11 @@ export class ScreenCam {
       }
       best = this.pickSpeed(reads);
       if (best && (best.confirmed || !(this.ref && this.ref.g))) break;
+    }
+    // kilit tazeyken uzaktaki doğrulanmamış bir sayıya (batarya yüzdesi) atlama
+    if (L && best && !best.confirmed && Math.hypot(best.cx - L.cx, best.cy - L.cy) > 2.5 * L.h) {
+      const near = reads.find((r) => Math.hypot(r.cx - L.cx, r.cy - L.cy) < 2.5 * L.h);
+      return near || null;
     }
     return best;
   }
@@ -1042,7 +1102,9 @@ export class ScreenCam {
     }
     this.last.speedRaw = a ? a.res : null;
     // hiçbir şey okunamıyorsa telefon yan/ters tutuluyor olabilir: sıradaki yönü dene
-    if (a || locked) { this.noRead = 0; this.rotTried = 0; }
+    if (a) this.goodT = t;
+    // son 3 sn içinde bu yönde okunduysa telefon dönmemiştir: yön aramaya geçme, kilidi bırakma
+    if (a || locked || t - (this.goodT || -1e9) < 3) { this.noRead = 0; if (a) this.rotTried = 0; }
     else if (++this.noRead >= 4) {
       this.noRead = 0;
       this.rot = ROTS[(ROTS.indexOf(this.rot) + 1) % ROTS.length];
@@ -1056,7 +1118,7 @@ export class ScreenCam {
     if (a && !p) this.miss++; else if (p) this.miss = 0;
     if (a && this.miss > 40 && t - this.lastFind > 1.5) { this.lastFind = t; this.findDial(src, a); }
     if (a) {
-      this.lock = { cx: a.cx, cy: a.cy, h: a.h, ang: a.ang, t };
+      this.lock = { cx: a.cx, cy: a.cy, h: a.h, ang: a.ang, bw: a.bw, n: a.res.boxes.length, t };
       this.last.anchor = { ...a, t, rot: this.rot };
       this.acceptSpeed(a.res, tMeas, a.weak);
       // batarya: sayı okunduysa o (kesin), yoksa halkanın alt yarısındaki dolgu
@@ -1068,7 +1130,7 @@ export class ScreenCam {
       this.pending = null;
       // rakam bu karede okunamadı (bulanık, parlama) ama kilit taze: halkayı son yerden oku,
       // gaz/fren takibi kesilmesin
-      if (this.lock && t - this.lock.t < 0.3) {
+      if (this.lock && t - this.lock.t < 1.0) {
         const p = this.readPower(src, this.lock);
         this.last.power = p ? { ...p, t } : this.last.power;
         if (p) this.onPower(p.power, p.regen, tMeas, null);

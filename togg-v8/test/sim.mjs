@@ -1,5 +1,5 @@
 // node test/sim.mjs  — araç modeli, sensör füzyonu ve ses motoru testleri
-import { SPEC, simulateAccel, estimateLoad, VirtualEngine, maxTractiveForce, resistForce, totalMass } from '../js/vehicle.js';
+import { SPEC, simulateAccel, estimateLoad, ringLoad, VirtualEngine, maxTractiveForce, resistForce, totalMass } from '../js/vehicle.js';
 import { SpeedFusion, AxisLearner } from '../js/fusion.js';
 import { EngineDSP, RealVoice } from '../js/engine-dsp.js';
 import { CalibrationBot, ArcScale, AccelBot } from '../js/bot.js';
@@ -750,8 +750,9 @@ const check = (name, ok, info) => {
   const c30 = at(30, 0), c50 = at(50, 0), c100 = at(100, 0), g20 = at(20, 1), w30 = at(30, 4), w100 = at(100, 2.2);
   const ref = lvl(w100.rpm, w100.load), dB = (r) => lvl(r.rpm, r.load) - ref;
   const q30 = dB(c30), q20 = dB(g20), q100 = dB(c100);
-  check('düşük hız: seyirde düşük devir ve kısık ses, tam gazda dolu', c30.rpm < 1700 && c50.rpm < 2000 && c100.rpm < 3200 && w30.rpm > 4000 && q30 < -15 && q20 < -8 && q100 < -10 && dB(w30) > -3,
-    `seyir 30/50/100 km/s: ${Math.round(c30.rpm)}/${Math.round(c50.rpm)}/${Math.round(c100.rpm)} dev/dk, ses ${q30.toFixed(0)}/${dB(c50).toFixed(0)}/${q100.toFixed(0)} dB · 20 km/s 1 m/s²: ${Math.round(g20.rpm)} dev/dk ${q20.toFixed(0)} dB · 30 km/s tam gaz ${Math.round(w30.rpm)} dev/dk ${dB(w30).toFixed(0)} dB (tam gaza göre)`);
+  const idle = at(0, 0), q0 = dB(idle);
+  check('düşük hız: seyirde düşük devir; rölanti ve seyir duyulur, tam gaz bağırmaz', c30.rpm < 1700 && c50.rpm < 2000 && c100.rpm < 3200 && w30.rpm > 4000 && q0 > -15 && q0 < -8 && q30 > -14 && q30 < -6 && q20 < -3 && q100 < -4 && dB(w30) > -3,
+    `rölanti ${q0.toFixed(0)} dB · seyir 30/50/100 km/s: ${Math.round(c30.rpm)}/${Math.round(c50.rpm)}/${Math.round(c100.rpm)} dev/dk, ses ${q30.toFixed(0)}/${dB(c50).toFixed(0)}/${q100.toFixed(0)} dB · 20 km/s 1 m/s²: ${Math.round(g20.rpm)} dev/dk ${q20.toFixed(0)} dB · 30 km/s tam gaz ${Math.round(w30.rpm)} dev/dk ${dB(w30).toFixed(0)} dB (tam gaza göre)`);
 }
 
 // ---------- kamera yok, telefon elde: GPS + ivmeölçer ----------
@@ -902,9 +903,33 @@ function gpsHandRun({ SHAKE = 1, seed = 3, sigG = 0.15, outl = true, T = 40, imu
     let bad = false, pk = 0;
     for (const v of all) { if (!Number.isFinite(v)) bad = true; else if (Math.abs(v) > pk) pk = Math.abs(v); }
     const dB = (x) => 20 * Math.log10(rms(x));
-    check(`gerçek kayıt ${p.id}: temiz ve dinamik`, !bad && pk < 0.98 && dB(a) < dB(c) - 3 && dB(c) < dB(w) - 6 && d.real != null,
+    check(`gerçek kayıt ${p.id}: temiz ve dinamik`, !bad && pk < 0.98 && dB(a) < dB(c) - 2 && dB(c) < dB(w) - 4 && d.real != null,
       `rölanti ${dB(a).toFixed(1)} / seyir ${dB(c).toFixed(1)} / tam gaz ${dB(w).toFixed(1)} dB, tepe ${pk.toFixed(2)}`);
   }
+}
+
+// ---------- gaz: halkadan (yokuş aşağı gaz yok) ve yumuşak geçiş ----------
+{
+  // %6 yokuş aşağı, gazsız: araç hızlanır; ivmeden tahmin "gaz" sanar, halka ŞARJ/boş der
+  const v = 50 / 3.6, aDown = 9.81 * 0.06 - resistForce(v, 0) / (totalMass() * SPEC.rotInertia);
+  const accelGuess = estimateLoad(aDown, v, 0);
+  const coast = ringLoad(0, 0, v), regen = ringLoad(0, 0.08, v), cruise = ringLoad(0.08, 0, v);
+  const full = ringLoad(1, 0, 100 / 3.6);
+  check('gaz: halkadan, yokuş aşağı gaz yok', accelGuess > 0.05 && coast === 0 && regen < 0 && cruise > 0.05 && cruise < 0.4 && full > 0.85,
+    `ivme tahmini ${accelGuess.toFixed(2)} → halka boş ${coast}, ŞARJ %8 ${regen.toFixed(2)}, GÜÇ %8 ${cruise.toFixed(2)}, tam ${full.toFixed(2)}`);
+  // hafif gaz (hız 5-10 km/s artışı): devir ve ses birden fırlamaz
+  const e = new VirtualEngine(engineById('v8'));
+  for (let i = 0; i < 300; i++) e.update(1 / 60, 40, 0.03);
+  const r0 = e.rpm;
+  let maxRate = 0, t90 = null, prev = e.rpm;
+  const tgt = (() => { const q = new VirtualEngine(engineById('v8')); let r; for (let i = 0; i < 600; i++) r = q.update(1 / 60, 40, 0.35); return r; })();
+  for (let i = 1; i <= 180; i++) {
+    const r = e.update(1 / 60, 40, 0.35);
+    maxRate = Math.max(maxRate, (r.rpm - prev) * 60); prev = r.rpm;
+    if (t90 == null && r.rpm - r0 > 0.9 * (tgt.rpm - r0)) t90 = i / 60;
+  }
+  check('gaz: yumuşak geçiş, devir birden fırlamaz', maxRate <= 3600 && t90 > 0.4 && t90 < 1.5,
+    `${Math.round(r0)} → ${Math.round(tgt.rpm)} dev/dk, %90'a ${t90 && t90.toFixed(2)} sn, en hızlı ${Math.round(maxRate)} dev/dk/sn`);
 }
 
 console.log(fails ? `\n${fails} test başarısız` : '\nTüm testler geçti');

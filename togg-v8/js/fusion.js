@@ -186,6 +186,15 @@ export class SpeedFusion {
     return true;
   }
 
+  /** Kesin ölçümle (kamera Togg'un kendi hızını okuyor) tahmini doğrudan eşitle */
+  reset(v, t = this.t) {
+    const d = v - this.vAt(t);
+    this.v = Math.max(0, this.v + d);
+    for (const h of this.hist) h[1] += d;
+    this.P[0][0] = Math.min(this.P[0][0], 0.04);
+    this.lastMeas = this.t;
+  }
+
   /** Durağan algılandı */
   zeroVelocity() {
     this.update(0, 0.08, this.t);

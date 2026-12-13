@@ -61,6 +61,17 @@ export function estimateLoad(aFwd, v, grade = 0) {
   return need / maxTractiveForce(v);
 }
 
+/**
+ * Togg'un GÜÇ/ŞARJ halkasından gaz: pf = çekilen güç / azami güç (0..1), rf = rejen gücü kesri.
+ * Tekerdeki güç = gaz · en yüksek çekiş kuvveti · hız -> gaz 0..1; rejende negatif.
+ */
+export function ringLoad(pf, rf, v) {
+  const vv = Math.max(v, 2.5), cap = maxTractiveForce(vv) * vv;
+  if (pf > 0) return clamp((pf * SPEC.powerW * SPEC.driveEff) / cap, 0, 1);
+  if (rf > 0) return -clamp((rf * SPEC.powerW * SPEC.driveEff) / cap, 0, 1);
+  return 0;
+}
+
 /** Garaj (demo) modu için: gaz 0..1 iken ivme. Gaz yoksa tek pedal rejen. */
 export function simulateAccel(throttle, v, grade = 0) {
   const m = totalMass() * SPEC.rotInertia;
@@ -128,15 +139,18 @@ export class VirtualEngine {
     this.limiter = (kmh >= E.limiterKmh && l > 0.15) || target >= E.limiter;
     if (this.limiter) target = E.limiter;
 
-    // Gaz tepkisi: yukarı çok hızlı, aşağı biraz daha yumuşak (motor freni hissi)
-    const tau = target > this.rpm ? (this.rpm < E.idle ? 0.12 : 0.085) : 0.26;
-    this.rpm += (target - this.rpm) * (1 - Math.exp(-dt / tau));
+    // Gaz tepkisi: devir gerçek bir motor gibi toplar (ani sıçrama yok), bırakınca biraz daha
+    // yavaş düşer (motor freni hissi). Yükseliş en çok ~3500 dev/dk/sn.
+    const tau = target > this.rpm ? (this.rpm < E.idle ? 0.15 : 0.3) : 0.45;
+    let dr = (target - this.rpm) * (1 - Math.exp(-dt / tau));
+    if (this.crank <= 0) dr = Math.min(dr, 3500 * dt);
+    this.rpm += dr;
     this.rpm = Math.min(this.rpm, E.limiter);
 
     // Ses için yük: gaza orantılı (hafif gazda kısık, tam gazda dolu), gaz kesikte 0 (patlamalar)
     const moving = kmh > 3;
     const target01 = l > 0.01 ? 0.06 + 0.94 * Math.pow(l, 0.9) : moving ? 0 : 0.06;
-    const tl = target01 > this.audioLoad ? 0.05 : 0.12;
+    const tl = target01 > this.audioLoad ? 0.18 : 0.25;
     this.audioLoad += (target01 - this.audioLoad) * (1 - Math.exp(-dt / tl));
     return { rpm: this.rpm, load: this.audioLoad, limiter: this.limiter };
   }

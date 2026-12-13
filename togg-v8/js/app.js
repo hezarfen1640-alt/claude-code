@@ -1,4 +1,4 @@
-import { SPEC, estimateLoad, simulateAccel, VirtualEngine, maxTractiveForce, resistForce, totalMass } from './vehicle.js';
+import { SPEC, estimateLoad, ringLoad, simulateAccel, VirtualEngine, maxTractiveForce, resistForce, totalMass } from './vehicle.js';
 import { SpeedFusion, AxisLearner, GradeEstimator, haversine } from './fusion.js';
 import { EngineAudio } from './audio.js';
 import { CalibrationBot, ArcScale, AccelBot } from './bot.js';
@@ -250,7 +250,12 @@ const cam = new ScreenCam({
     // hız ölçümü: aracın kendi hızı, GPS'ten çok daha kesin ve sık
     if (S.mode === 'drive') {
       const vm = D / 3.6 / S.k;
-      if (Math.abs(vm - fusion.v) < 6 || !g) fusion.update(vm, 0.2, tMeas);
+      // kamera aracın kendi göstergesini okuyor: tahmin ondan uzaklaştıysa (ivme hatası) ölçüm
+      // "aykırı" diye reddedilmez; 3 ardışık okuma aynı yönde 1,5 km/s'den fazla farklıysa eşitlenir
+      const off = vm - fusion.vAt(tMeas);
+      C.offN = Math.abs(off) > 0.42 && Math.sign(off) === Math.sign(C.off || 0) ? (C.offN || 0) + 1 : Math.abs(off) > 0.42 ? 1 : 0;
+      C.off = off;
+      if (C.offN >= 3) { fusion.reset(vm, tMeas); C.offN = 0; } else fusion.update(vm, 0.2, tMeas);
       // Togg hızının değişiminden ivme: telefon elde sallansa da aracın kendi ivmesi
       accelBot.speed(tMeas, vm);
       if (accelBot.measT === tMeas) { C.acc = accelBot.meas; C.accT = now(); }
@@ -644,14 +649,27 @@ function tick() {
     }
     S.aLong = aLong;
     load = estimateLoad(aLong, v, grade.grade);
+    // GÜÇ/ŞARJ halkası gaz pedalının kendisidir: kamera halkayı okuyorsa gaz ondan gelir.
+    // Yokuş aşağı hızlanırken halka ŞARJ/boş gösterir -> gaz yok (ivmeden "gaz" sanılmaz).
+    const C = S.cam, ringAge = t - C.powT;
+    if (ringAge < 0.6) {
+      load = ringLoad(C.pow > 1.5 ? arcPow.frac(C.pow) : 0, C.reg > 1.5 ? arcReg.frac(C.reg) : 0, v);
+      S.src += '+halka';
+    } else if (ringAge < 2.5 && C.pow < 2) {
+      // halka kısa süre önce gaz yok diyordu: ivme tahminine yalnız belirgin ivmede ve sınırlı güven
+      load = Math.min(load, aLong > 1.2 ? 0.25 : 0.02);
+    }
     // dururken ya da sürünürken belirgin ivme yoksa gaz yok
     if (v < 0.5 && aLong < 0.4) load = Math.min(load, 0);
     kmh = v * 3.6 * S.k;
+    // kamera hızı tazeyse gösterilen hız odur (Togg ekranındaki sayı), gecikme kadar ivmeyle ileri alınır
+    const ca = t - S.cam.spdT;
+    if (S.cam.spd != null && ca < 0.8) kmh = Math.max(0, S.cam.spd + clamp(aLong, -6, 4) * 3.6 * Math.min(0.6, ca + cam.lag));
   }
   if (!S.running) load = 0; // motor kapalı: gaz yemez
 
-  // ani sıçramaları yumuşat (ama gaz tepkisini öldürmeden)
-  const kl = 1 - Math.exp(-dt / (load > S.load ? 0.05 : 0.09));
+  // gaz geçişleri yumuşak: hız 5-10 km/s artınca ses birden bağırmaz, gerçek bir hızlanma gibi toplar
+  const kl = 1 - Math.exp(-dt / (load > S.load ? 0.3 : 0.35));
   S.load += (load - S.load) * kl;
   S.kmh = kmh;
 

@@ -177,6 +177,9 @@ export class EngineDSP {
     this.crackBp = new Biquad().bandpass(sr, 3400, 0.6);
     this.crackHp = new Biquad().highpass(sr, 900, 0.7);
     this.outHp = new Biquad().highpass(sr, 28, 0.7);
+    // rölanti gürlemesinin 4.-7. harmonikleri (250-450 Hz) telefon hoparlöründe taşınsın
+    this.presL = new Biquad().peak(sr, 330, 0.8, 5);
+    this.presR = new Biquad().peak(sr, 330, 0.8, 5);
     this.outHpR = new Biquad().highpass(sr, 28, 0.7);
 
     this.popTimer = 0; this.popEnv = 0; this.popAmp = 0; this.loadPeak = 0;
@@ -249,7 +252,7 @@ export class EngineDSP {
     const b = P.bank[c];
     // kam lope: rölantide belirgin düzensizlik
     const lopeAmt = P.lope * Math.max(0, 1 - (this.rpm - P.idle) / 2600);
-    let amp = P.amp[c] * (1 + lopeAmt * (Math.random() * 2 - 1)) * (0.3 + 0.7 * this.load);
+    let amp = P.amp[c] * (1 + lopeAmt * (Math.random() * 2 - 1)) * (0.65 + 0.35 * this.load);
     amp *= 1 + (P.cov || 0.04) * (Math.random() * 2 - 1);   // yanmadan yanmaya fark
 
     const gapS = this.popGap / this.sr;
@@ -260,7 +263,7 @@ export class EngineDSP {
       if (L > 0 && gapS > 0.045 && Math.random() < 0.22 * L) this.popShot(L);
     } else if (L > 0 && this.load < 0.08 && this.popTimer > 0 && this.rpm > 1600) {
       // gaz kesik: düzensiz burble (patlamaların kendisi process() içinde zamanlanır)
-      amp *= 0.22 + 0.45 * Math.random();
+      amp *= 0.35 + 0.45 * Math.random();
     }
 
     const ph = this.pPh[b], pa = this.pAmp[b];
@@ -382,7 +385,8 @@ export class EngineDSP {
 
       // modülasyonlar (her 32 örnekte)
       if ((this.ctr++ & 31) === 0) {
-        const fc = P.muff + P.muffLoad * Math.pow(this.load, 0.8) + 0.45 * this.rpm;
+        // susturucu rölantide de ~1,4 kHz'e açık: telefon hoparlörü 200 Hz altını veremez, rölanti duyulsun
+        const fc = P.muff * 1.6 + 0.75 * P.muffLoad * Math.pow(this.load, 0.8) + 0.45 * this.rpm;
         this.muff.set(sr, fc, 0.85);
         this.muffR.set(sr, fc * 0.92, 0.85);
         this.realLp.set(sr, 1500 + 1300 * this.load, 0.6);
@@ -418,7 +422,7 @@ export class EngineDSP {
       }
 
       // doygunluk (yükle artar)
-      const drive = (1.2 + 2.6 * this.load + 0.6 * rpmN) * P.drive;
+      const drive = (1.2 + 1.8 * this.load + 0.6 * rpmN) * P.drive;
       const sat = Math.tanh(mid * drive * 0.9) / Math.tanh(drive * 0.9);
 
       // gerçek kayıt: ana motor sesi; sentez yalnızca yükle gelen sertlik için hafifçe eklenir
@@ -447,12 +451,13 @@ export class EngineDSP {
         o.pos += o.rate;
       }
       crack += smp;
-      // egzoz seviyesi gaza bağlı: hafif gazda/seyirde kısık (−4 dB), tam gazda tam (patlamalar hariç)
-      const lvl = 0.6 + 0.4 * this.load;
+      // egzoz seviyesi gaza bağlı ama ölçülü: rölanti/seyir duyulur, tam gaz bağırmaz (patlamalar hariç);
+      // düşük devirde darbe seyrek olduğundan seviye telafisi (rölantide +6-7 dB)
+      const lvl = (0.85 + 0.15 * this.load) * Math.min(2.4, Math.max(1, Math.pow(4000 / Math.max(this.rpm, 300), 0.5)));
       let l = this.muff.lp(eng + side) * lvl + crack;
       let r = this.muffR.lp(eng - side) * lvl + crack * 0.9;
-      l = this.outHp.run(l);
-      r = this.outHpR.run(r);
+      l = this.presL.run(this.outHp.run(l));
+      r = this.presR.run(this.outHpR.run(r));
 
       const g = 0.62 * this.vol * this.on * P.gain;
       outL[i] = Math.tanh(l * g * 1.1);

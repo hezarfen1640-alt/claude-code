@@ -327,6 +327,58 @@ const check = (name, ok, info) => {
     }
     check('kamera: GÜÇ/ŞARJ/batarya halkası okuma', bad.length <= 1 && err / m < 2.5, `ortalama hata ${(err / m).toFixed(1)} (açı ° / batarya % puan), en kötü ${worst.toFixed(1)} ${bad.slice(0, 3).join(' ')}`);
   }
+  // uzaktan/bulanık kare (sürüş videosu): kalın parlak dış kenar en parlak şerit olur, renkli dolgu
+  // biraz içeride ve soluk. Eskiden okuyucu yalnız dış kenarı örnekleyip GÜÇ'ü 0 okuyordu.
+  {
+    const W = 160, R = 60, img = new Float32Array(W * W * 3), rgba = new Uint8ClampedArray(W * W * 4);
+    let bad = [];
+    for (let k = 0; k < 16; k++) {
+      const pow = k % 2 ? 0 : 20 + (k * 11) % 70, reg = k % 2 ? 10 + (k * 7) % 70 : 0, bat = 0.93;
+      for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+        const dx = x + 0.5 - W / 2, dy = y + 0.5 - W / 2, rr = Math.hypot(dx, dy);
+        let th = Math.atan2(dx, -dy) * 180 / Math.PI; th = ((th % 360) + 360) % 360;
+        let c = [20, 14, 12];
+        if (rr > R && rr < R + 5) c = [235, 232, 228];                               // kalın parlak kenar (dolgunun dışında)
+        else if (rr > 0.85 * R && rr < 0.97 * R) {
+          c = th < pow ? [215, 155, 85] : 360 - th < reg ? [70, 165, 215] : th < 270 && th > 270 - 180 * bat ? [95, 200, 230] : [95, 90, 86];
+        }
+        img.set(c, (y * W + x) * 3);
+      }
+      // 5×5 kutu bulanıklığı
+      for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+        const s = [0, 0, 0]; let n = 0;
+        for (let v = -2; v <= 2; v++) for (let u = -2; u <= 2; u++) {
+          const xx = Math.min(W - 1, Math.max(0, x + u)), yy = Math.min(W - 1, Math.max(0, y + v));
+          for (let q = 0; q < 3; q++) s[q] += img[(yy * W + xx) * 3 + q]; n++;
+        }
+        const j = (y * W + x) * 4; rgba[j] = s[0] / n; rgba[j + 1] = s[1] / n; rgba[j + 2] = s[2] / n; rgba[j + 3] = 255;
+      }
+      const fc = refineCircle(toGray(rgba, W * W), W, W / 2, W / 2, R) || { cx: W / 2, cy: W / 2, r: R };
+      const f = powerArc(rgba, W, fc.cx, fc.cy, fc.r, 0);
+      const e = f ? Math.max(Math.abs(f.power - pow), Math.abs(f.regen - reg)) : 999;
+      if (e > 8) bad.push(`${pow}/${reg}->${f ? f.power + '/' + f.regen : '-'}`);
+    }
+    check('kamera: bulanık halka, parlak dış kenar', bad.length <= 1, `${16 - bad.length}/16 doğru ${bad.slice(0, 4).join(' ')}`);
+  }
+  // yavaş telefonda (5 kare/sn) hızla değişen sayı: tek okumayla kabul, geride kalmaz
+  {
+    const { ScreenCam } = await import('../js/screencam.js');
+    const me = { pending: null, last: { speed: null }, lag: 0, onSpeed() {} };
+    const acc = [];
+    me.onSpeed = (v, t) => acc.push([t, v]);
+    let worst = 0;
+    for (let i = 0; i < 40; i++) {
+      const t = i * 0.2, v = Math.round(90 - 4 * 3.6 * t * 0.3);   // ~4 km/s/sn frenleme
+      // her 7 karede bir yanlış okuma (bir rakam şaşmış), düşük güvenle
+      const res = i % 7 === 6 ? { value: v + 10, conf: 0.4 } : { value: v, conf: 0.85 };
+      ScreenCam.prototype.acceptSpeed.call(me, res, t, false);
+      const cur = me.last.speed ? me.last.speed.value : null;
+      if (i > 2 && cur != null) worst = Math.max(worst, Math.abs(cur - v));
+    }
+    const tv = (t) => Math.round(90 - 4 * 3.6 * t * 0.3);
+    const wrong = acc.filter(([t, v]) => Math.abs(v - tv(t)) > 2).length;
+    check('kamera: hızlı değişimde okuma gecikmesiz', worst <= 1 && wrong === 0, `5 kare/sn, ~4 km/s/sn: kabul edilen hız en çok ${worst} km/s geride, yanlış okuma kabul ${wrong}`);
+  }
 
   // Telefon serbest: aynı ekran (solda hız yayı + rakam, sağda güç halkası + batarya yüzdesi)
   // farklı uzaklık, konum ve eğimle. Hız her karede tüm görüntüde aranır; aynı boydaki
@@ -564,15 +616,15 @@ const check = (name, ok, info) => {
   const d = new EngineDSP(48000);
   d.set({ on: true, volume: 1, rpm: 5000, load: 1, samples: cr, booms: bo, pops: 1 });
   d.rpm = 5000; d.on = 1; d.load = 1;
-  const L = new Float32Array(48000 * 2), R = new Float32Array(48000 * 2);
+  const L = new Float32Array(48000 * 4), R = new Float32Array(48000 * 4);
   let maxVoices = 0;
   for (let i = 0; i < L.length; i += 128) {
     if (i <= 24000 && i + 128 > 24000) d.set({ load: 0, rpm: 4200, regen: 0.8 });
     d.process(L.subarray(i, i + 128), R.subarray(i, i + 128));
     maxVoices = Math.max(maxVoices, d.voices.length);
   }
-  const peak = Math.max(...L.subarray(24000).map(Math.abs));
-  check('gerçek patlamalar çalınıyor', d.popCount >= 2 && maxVoices >= 1 && peak < 1 && L.every(Number.isFinite), `${d.popCount} patlama / 1,5 sn, tepe ${peak.toFixed(2)}, eşzamanlı ses ${maxVoices}`);
+  const peak = L.subarray(24000).reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+  check('gerçek patlamalar çalınıyor', d.popCount >= 2 && maxVoices >= 1 && peak < 1 && L.every(Number.isFinite), `${d.popCount} patlama / 3,5 sn, tepe ${peak.toFixed(2)}, eşzamanlı ses ${maxVoices}`);
   writeFileSync(new URL('./out/overrun-real.wav', import.meta.url), (() => {
     const n = L.length, b = Buffer.alloc(44 + n * 2);
     b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);

@@ -373,6 +373,9 @@ export function powerArc(rgba, w, cx, cy, r, ang = 0) {
   // şeridin biraz dışına da taşan 8 yarıçap: merkez birkaç piksel şaşsa da bant içinde kalır
   const fr = [];
   for (let k = -3; k <= 11; k += 2) fr.push((F0 + (bi + k) * FS) * r);
+  // en parlak şerit çoğu kez halkanın beyaz dış kenarıdır; renkli dolgu biraz içeride (0,84-0,98 r):
+  // bulanık/uzak karede şerit dolguyu ıskalamasın diye halka genişliği boyunca da örnekle
+  for (let f = 0.82; f <= 1.0; f += 0.045) if (!fr.some((q) => Math.abs(q - f * r) < 0.015 * r)) fr.push(f * r);
   // 2) her açıda renk sınıfı: dolgu rengi varsa o, yoksa gri bant
   const cls = new Uint8Array(N);
   let band = 0;
@@ -917,7 +920,8 @@ export class ScreenCam {
     const v = this.video;
     const t = performance.now() / 1000;
     // olabildiğince sık (en çok 30/sn): gaz ve fren gecikmesi buna bağlı; yavaş telefonda seyrekleşir
-    if (t - this.lastProc >= Math.max(1 / 30, (this.procMs * 2) / 1000) && v.videoWidth) {
+    // (işleme süresinin 1,3 katı aralık: ana iş parçacığına çizim için pay kalır)
+    if (t - this.lastProc >= Math.max(1 / 30, (this.procMs * 1.3) / 1000) && v.videoWidth) {
       this.lastProc = t;
       const t0 = performance.now();
       try { this.process(t); } catch (e) { console.warn(e); }
@@ -1176,15 +1180,21 @@ export class ScreenCam {
 
   acceptSpeed(res, tMeas, weak = false) {
     if (!res || res.conf < 0.35 || res.value > 260) { this.pending = null; return; }
-    // aynı sayı iki karede üst üste okunmalı (yanlış okumayı eler); doğrulanmamışsa üç
-    if (!this.pending || this.pending.value !== res.value) {
+    const prev = this.last.speed;
+    const dt = prev ? tMeas + this.lag - prev.t : 1;
+    // önceki kabul edilen hızın akla yatkın devamı (en çok ~0,45 g): tek okumayla hemen kabul.
+    // Hızlanıp yavaşlarken sayı her 0,2-0,3 sn'de değişir; yavaş telefonda aynı sayıyı iki kez
+    // yakalamak beklenirse okuma 1-1,5 sn geride kalıyordu.
+    const dv = prev ? Math.abs(res.value - prev.value) : 99;
+    const cont = prev && !weak && dt < 1.5 && res.conf >= (dv === 0 ? 0.5 : 0.65) && dv <= 1.5 + 16 * dt;
+    // değilse aynı sayı iki karede üst üste okunmalı (yanlış okumayı eler); doğrulanmamışsa üç
+    if (!cont && (!this.pending || this.pending.value !== res.value)) {
       this.pending = { value: res.value, n: 1 };
       return;
     }
-    this.pending.n++;
+    if (cont) this.pending = { value: res.value, n: 2 };
+    else this.pending.n++;
     if (weak && this.pending.n < 3) return;
-    const prev = this.last.speed;
-    const dt = prev ? tMeas + this.lag - prev.t : 1;
     // fiziksel olarak imkansız sıçramaları ele (en fazla ~1,1 g)
     if (prev && dt < 2 && Math.abs(res.value - prev.value) > 3 + 40 * dt && this.pending.n < 4) return;
     this.last.speed = { value: res.value, t: tMeas + this.lag, conf: res.conf };

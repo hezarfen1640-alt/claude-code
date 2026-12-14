@@ -653,7 +653,7 @@ function tick() {
     // GÜÇ/ŞARJ halkası gaz pedalının kendisidir: kamera halkayı okuyorsa gaz ondan gelir.
     // Yokuş aşağı hızlanırken halka ŞARJ/boş gösterir -> gaz yok (ivmeden "gaz" sanılmaz).
     const C = S.cam, ringAge = t - C.powT;
-    if (ringAge < 0.6) {
+    if (ringAge < 0.8) {
       load = ringLoad(C.pow > 1.5 ? arcPow.frac(C.pow) : 0, C.reg > 1.5 ? arcReg.frac(C.reg) : 0, v);
       S.src += '+halka';
     } else if (ringAge < 2.5 && C.pow < 2) {
@@ -661,7 +661,7 @@ function tick() {
       load = Math.min(load, aLong > 1.2 ? 0.25 : 0.02);
     }
     // dururken ya da sürünürken belirgin ivme yoksa gaz yok (halka GÜÇ gösteriyorsa kalkıştır)
-    if (v < 0.5 && aLong < 0.4 && !(ringAge < 0.6 && C.pow > 3)) load = Math.min(load, 0);
+    if (v < 0.5 && aLong < 0.4 && !(ringAge < 0.8 && C.pow > 3)) load = Math.min(load, 0);
     kmh = v * 3.6 * S.k;
     // kamera hızı tazeyse gösterilen hız odur (Togg ekranındaki sayı), gecikme kadar ivmeyle ileri alınır
     const ca = t - S.cam.spdT;

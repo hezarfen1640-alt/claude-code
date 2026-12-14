@@ -182,10 +182,14 @@ export class EngineDSP {
     this.presR = new Biquad().peak(sr, 330, 0.8, 5);
     this.outHpR = new Biquad().highpass(sr, 28, 0.7);
 
-    this.popTimer = 0; this.popEnv = 0; this.popAmp = 0; this.loadPeak = 0;
+    this.popTimer = 0; this.popEnv = 0; this.popAmp = 0;
     this.popK = 0; this.crackEnv = 0; this.popGap = 1e9; this.popCount = 0;
     this.popLevel = 0.85; // 0 = sessiz, 1 = tam ralli anti-lag
-    this.popDur = 3.7;
+    this.popDur = 5.1;
+    this.regen = 0;       // rejen (ŞARJ) şiddeti 0..1: patlamalar yalnız bu varken
+    this.regenOff = 1;    // rejenin kesik olduğu süre (sn)
+    this.popArm = true;   // yeni bir patlama penceresi açılabilir mi
+    this.burstN = 0;      // içinde bulunulan küçük patlama serisinde kalan patlama
     this.samples = [];    // gerçek kayıttan ayıklanmış patlamalar (keskin "çat")
     this.booms = [];      // derin, bas patlamalar ("güm"); büyük patlamalarda katmanlanır
     this.lastBoom = -1;
@@ -199,7 +203,6 @@ export class EngineDSP {
     this.kLoad = 1 - Math.exp(-1 / (sr * 0.025));
     this.kVol = 1 - Math.exp(-1 / (sr * 0.08));
     this.kOn = 1 - Math.exp(-1 / (sr * 0.35));
-    this.kPeak = Math.exp(-1 / (sr * 0.6));
     this.env = 0;
   }
 
@@ -235,8 +238,9 @@ export class EngineDSP {
     }
     if (p.pops != null) {
       this.popLevel = Math.max(0, Math.min(1, p.pops));
-      this.popDur = 2 + 2 * this.popLevel;
+      this.popDur = 3 + 2.5 * this.popLevel;
     }
+    if (p.regen != null) this.regen = Math.max(0, Math.min(1, p.regen));
     if (p.realBank) {
       const b = p.realBank;
       this.banks[b.id] = b;
@@ -255,12 +259,10 @@ export class EngineDSP {
     let amp = P.amp[c] * (1 + lopeAmt * (Math.random() * 2 - 1)) * (0.65 + 0.35 * this.load);
     amp *= 1 + (P.cov || 0.04) * (Math.random() * 2 - 1);   // yanmadan yanmaya fark
 
-    const gapS = this.popGap / this.sr;
     const L = Math.min(1, this.popLevel * P.pops);
     if (this.cut) {
-      // kesicide ateşleme kesik; ralli gibi kesici patlamaları
+      // kesicide ateşleme kesik (patlama yok: patlamalar yalnız rejen frenlemede)
       amp *= 0.06;
-      if (L > 0 && gapS > 0.045 && Math.random() < 0.22 * L) this.popShot(L);
     } else if (L > 0 && this.load < 0.08 && this.popTimer > 0 && this.rpm > 1600) {
       // gaz kesik: düzensiz burble (patlamaların kendisi process() içinde zamanlanır)
       amp *= 0.35 + 0.45 * Math.random();
@@ -276,30 +278,57 @@ export class EngineDSP {
     pa[slot] = amp * (P.pw ? P.pw[c] : 1);
   }
 
-  /** Tek patlama: büyük "BAM" ya da orta "pat"; fade: yavaşladıkça sönümlenir */
-  popShot(L, fade = 1) {
-    const big = Math.random() < (0.1 + 0.3 * L) * fade;
-    const a = big ? 1.2 + 0.4 * Math.random() : 0.5 + 0.4 * Math.random();
-    this.triggerPop(a * (0.4 + 0.6 * L) * fade, big);
+  /** Seriler arası boşluk (sn): 0,55-1,3 sn; sert frende biraz sık, pencere sonunda seyrek */
+  burstGap(L, frac) {
+    return ((0.55 + 0.75 * Math.random()) * (1.15 - 0.2 * L) * (1.1 - 0.25 * this.regen)) / (0.6 + 0.4 * frac);
   }
 
   /**
-   * Gaz kesilince patlamalar: hemen değil, araç yavaşlarken (0,3-0,65 sn sonra başlar), düzensiz
-   * 0,15-0,6 sn arayla, ara sıra çift "pat-pat"; zamanla seyrekleşip söner. Gaz geri gelince durur.
+   * Patlamalar YALNIZ gaz kesik ve rejen frenleme (ŞARJ) varken. Rejen başlayınca hemen değil
+   * 0,3-0,65 sn sonra başlar; tek seferde değil, aralarında 0,55-1,3 sn boşluk olan birkaç seri:
+   * bazen tek büyük "BAM", bazen 2-4 küçük "pat-pat-pat". Zamanla seyrekleşip söner.
+   * Gaz geri gelince ya da rejen bitince durur; yeni pencere için rejen kesilip yeniden başlamalı.
    */
   overrunPops(L) {
     const dt = 1 / this.sr;
-    if (this.load > 0.15) { this.popTimer = 0; return; }
-    if (this.popTimer <= 0) return;
+    if (this.load > 0.15) { this.popTimer = 0; this.popArm = true; this.burstN = 0; return; }
+    if (this.regen < 0.05) {
+      this.regenOff += dt;
+      if (this.regenOff > 0.4) { this.popTimer = 0; this.popArm = true; this.burstN = 0; }
+    } else this.regenOff = 0;
+    if (this.popTimer <= 0) {
+      if (this.popArm && L > 0 && this.regen > 0.12 && this.load < 0.08 && this.rpm > 1500) {
+        this.popArm = false;
+        this.popTimer = this.popDur;
+        this.popWait = 0.3 + 0.35 * Math.random();
+        this.popNext = 0;
+        this.burstN = 0;
+      }
+      return;
+    }
     this.popTimer -= dt;
     if (this.popWait > 0) { this.popWait -= dt; return; }
-    if (!(L > 0) || this.load >= 0.08 || this.rpm < 1500 || this.cut) return;
+    // rejen anlık zayıfladıysa ya da devir düştüyse bekle (pencere sürer)
+    if (!(L > 0) || this.load >= 0.08 || this.rpm < 1500 || this.regen < 0.05) return;
     this.popNext -= dt;
     if (this.popNext > 0) return;
     const frac = Math.max(0, this.popTimer / this.popDur);
-    this.popShot(L, 0.45 + 0.55 * frac);
-    this.popNext = Math.random() < 0.25 * L ? 0.07 + 0.05 * Math.random()
-      : ((0.15 + 0.45 * Math.random()) * (1.25 - 0.4 * L)) / (0.5 + 0.5 * frac);
+    const g = (0.4 + 0.6 * L) * (0.5 + 0.5 * frac) * (0.8 + 0.3 * this.regen);
+    if (this.burstN > 0) {
+      // küçük seri devam ediyor
+      this.triggerPop((0.4 + 0.3 * Math.random()) * g, false);
+      this.burstN--;
+      this.popNext = this.burstN > 0 ? 0.07 + 0.08 * Math.random() : this.burstGap(L, frac);
+    } else if (Math.random() < 0.3 + 0.1 * L + 0.15 * this.regen) {
+      // tek büyük patlama
+      this.triggerPop((1.2 + 0.4 * Math.random()) * g, true);
+      this.popNext = this.burstGap(L, frac);
+    } else {
+      // 2-4 küçük patlama arka arkaya
+      this.burstN = 1 + Math.floor(Math.random() * 3);
+      this.triggerPop((0.45 + 0.3 * Math.random()) * g, false);
+      this.popNext = 0.07 + 0.08 * Math.random();
+    }
   }
 
   /** Kayıttan bir patlama çal (aynısını art arda seçme), hafif perde/şiddet farkıyla */
@@ -364,14 +393,7 @@ export class EngineDSP {
         rpm -= 220 * this.limPh;
       } else this.cut = false;
 
-      // gaz kesildiğinde patlama penceresi
-      this.loadPeak = Math.max(this.loadPeak * this.kPeak, this.load);
-      if (this.load < 0.08 && this.loadPeak > 0.2 && this.rpm > 2000) {
-        this.popTimer = this.popDur;
-        this.loadPeak = 0;
-        this.popWait = 0.3 + 0.35 * Math.random();
-        this.popNext = 0;
-      }
+      // gaz kesik + rejen frenleme: patlama penceresi
       this.overrunPops(Math.min(1, this.popLevel * P.pops));
 
       const dDeg = (rpm * 6) / sr;

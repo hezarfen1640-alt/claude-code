@@ -1,4 +1,4 @@
-import { SPEC, estimateLoad, ringLoad, simulateAccel, VirtualEngine, maxTractiveForce, resistForce, totalMass } from './vehicle.js';
+import { SPEC, estimateLoad, ringLoad, regenLevel, simulateAccel, VirtualEngine, maxTractiveForce, resistForce, totalMass } from './vehicle.js';
 import { SpeedFusion, AxisLearner, GradeEstimator, haversine } from './fusion.js';
 import { EngineAudio } from './audio.js';
 import { CalibrationBot, ArcScale, AccelBot } from './bot.js';
@@ -493,7 +493,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && S.running) keepAwake();
 });
 
-// Gaz kesince çalan gerçek patlama kayıtları (Freesound CC0; tools/build_pops.py)
+// Rejen frende çalan gerçek patlama kayıtları (Freesound CC0; tools/build_pops.py)
 let popsLoaded = false;
 async function loadPops() {
   const [ix, wav] = await Promise.all([
@@ -612,7 +612,8 @@ function tick() {
     const a = simulateAccel(thr, S.gv);
     S.gv = Math.max(0, S.gv + a * dt);
     kmh = S.gv * 3.6;
-    load = thr > 0.02 ? thr : a < -0.3 ? -0.3 : 0;
+    // gaz yokken tek pedal rejen: negatif gaz gerçek fren kuvvetinden (kadranda ŞARJ, patlamalar)
+    load = thr > 0.02 ? thr : a < -0.3 ? Math.max(-1, estimateLoad(a, S.gv)) : 0;
     S.aLong = a; S.src = 'garaj';
   } else {
     // ivmeölçer ancak ileri ekseni öğrenildiyse (telefon tutucuda, GPS'le) güvenilir. Telefon
@@ -678,7 +679,9 @@ function tick() {
   S.limiter = r.limiter;
   S.audioLoad = r.load;
   S.ab = !!r.afterburner;
-  if (S.running) audio.send({ rpm: r.rpm, load: r.load, limiter: r.limiter });
+  // egzoz patlamaları yalnız gaz kesik + rejen frenlemede (halkada ŞARJ ya da belirgin yavaşlama)
+  S.regen = S.running ? regenLevel(S.load, S.mode === 'garage' ? S.gv : fusion.v) : 0;
+  if (S.running) audio.send({ rpm: r.rpm, load: r.load, limiter: r.limiter, regen: S.regen });
   // jet: ard yakıcı 1,8 sn yanınca ses duvarı (ses motoru kendisi patlatır; görüntü burada)
   if (S.ab) {
     const was = S.abT;

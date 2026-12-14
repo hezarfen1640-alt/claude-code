@@ -51,8 +51,8 @@ ard yakıcı alevi. Parmakla çevrilir; görünür değilken çizilmez (pil).
 | Kadranlar | Togg'un ön yolcu ekranındaki kadran uygulamasının görünümünde: solda altı açık, bölmeli hız yayı ve büyük hız rakamı (km/s, 185'e kadar); sağda 8 bölmeli halka: üst yarıda GÜÇ turuncu tepeden saat yönünde, ŞARJ mavi ters yönde, her biri çeyrek tur (kamera halkanın ölçeğini öğrendiyse Togg'unkiyle aynı ölçekte); alt yarı batarya (kameradan okunan Togg bataryası, dolu = yarım tur); ortada V8 devri, kesicide KESİCİ. |
 | Gösterge farkı | Araç göstergesi gerçek hızdan biraz fazla gösterir; ayardan (0 - +8 %) eşitlenir, 185 km/s kesici de buna göre çalışır. |
 | Araç modeli | 160 kW, 350 Nm, ~2200 kg, Cd 0,28, 235/50 R19, redüksiyon 10,5 (0-100 = 7,7 sn, resmi 7,6-7,8 sn). GÜÇ halkası motor mili gücüdür (tam gazda 160 kW), ŞARJ halkası 80 kW'a kadar rejen. İvme + direnç kuvvetleri, motor yüküne (gaz pedalına) çevrilir. |
-| Sanal motor | Kademesiz sanal otomatik şanzıman: devir hıza ve gaza bağlı. Hafif gazda araç gibi düşük devirde gezer (V8: 30 km/s ≈ 1450, 50 ≈ 1700, 100 ≈ 2850 dev/dk), gaz arttıkça devir kalkar (tam gazda 30 km/s ≈ 4300, 100 ≈ 6200), 185'te kesici. Ses seviyesi ölçülü: rölanti tam gazdan ~12 dB, şehir içi seyir ~8-10 dB kısık (eskiden 20 dB; rölanti duyulmuyordu). Telefon hoparlörü 200 Hz altını veremediği için susturucu rölantide de ~1,4 kHz'e açık, 250-450 Hz bandı hafif öne çıkarılır, düşük devirde seviye telafisi var. Gaz kesince patlamalar yine tam seviyede. |
-| Ses | AudioWorklet'te örnek başına sentez: ateşleme sırası, bank başına manifold/egzoz borusu rezonansı, X-pipe, rölantide kam düzensizliği, yükle açılan susturucu. Gaz bırakılınca patlamalar hemen değil, araç yavaşlarken 0,3-0,65 sn sonra başlar, düzensiz 0,15-0,6 sn arayla (ara sıra çift "pat-pat") gelir ve seyrekleşip söner; gaz geri gelince durur. Şiddeti "Patlama" ayarıyla. |
+| Sanal motor | Kademesiz sanal otomatik şanzıman: devir hıza ve gaza bağlı. Hafif gazda araç gibi düşük devirde gezer (V8: 30 km/s ≈ 1450, 50 ≈ 1700, 100 ≈ 2850 dev/dk), gaz arttıkça devir kalkar (tam gazda 30 km/s ≈ 4300, 100 ≈ 6200), 185'te kesici. Ses seviyesi ölçülü: rölanti tam gazdan ~12 dB, şehir içi seyir ~8-10 dB kısık (eskiden 20 dB; rölanti duyulmuyordu). Telefon hoparlörü 200 Hz altını veremediği için susturucu rölantide de ~1,4 kHz'e açık, 250-450 Hz bandı hafif öne çıkarılır, düşük devirde seviye telafisi var. Rejen frende patlamalar yine tam seviyede. |
+| Ses | AudioWorklet'te örnek başına sentez: ateşleme sırası, bank başına manifold/egzoz borusu rezonansı, X-pipe, rölantide kam düzensizliği, yükle açılan susturucu. Egzoz patlamaları **yalnız gaz kesik ve rejen frenleme varken** gelir: kamera halkayı okuyorsa halkada ŞARJ, okumuyorsa serbest yuvarlanmadan belirgin fazla yavaşlama (~0,7 m/s² üstü; tek pedal rejen ya da fren). Boşta yuvarlanırken ve kesicide patlama yok. Rejen başlayınca 0,3-0,65 sn sonra başlar; tek seferde değil, aralarında 0,55-1,3 sn boşluk olan birkaç seri halinde: bazen tek büyük "BAM", bazen 2-4 küçük "pat-pat-pat". Sert frende daha sık ve güçlü; zamanla seyrekleşip söner; gaz geri gelince ya da rejen bitince durur. Şiddeti "Patlama" ayarıyla. |
 
 ## Telefonda açmak
 
@@ -108,7 +108,7 @@ Kayıtlardan yalnızca birkaç saniyelik bölümler kesilip seviyesi ayarlandı 
 
 ## Patlama sesleri
 
-Gaz kesince ve kesicide çalan patlamalar **gerçek kayıtlardır** (Freesound, CC0 / kamu malı):
+Rejen frende çalan patlamalar **gerçek kayıtlardır** (Freesound, CC0 / kamu malı):
 
 | Kayıt | Kullanım |
 | --- | --- |
@@ -148,7 +148,7 @@ node togg-v8/test/sim.mjs
 
 0-100 süresi, son hız, sensör füzyonu (eğik telefon, sapmalı/gürültülü ivmeölçer,
 gecikmeli GPS), kalibrasyon botu (ölçek/sapma hatalı ve ters takılı sensör), kameradan rakam okuma, GÜÇ/ŞARJ halkası okuma, serbest tutulan telefonda hızın batarya yüzdesiyle karışmaması, "km/s" harfinin rakam sanılmaması, yatay/ters tutuş, ivme botu (yavaşken az gaz, fren algılama, halka bağını öğrenme), halkanın bilinmeyen tam ölçeğini öğrenme, motor kapalıyken
-gaz kilidi, ses motoru (rölanti, seyir, tam gaz, kesici, patlama; patlamaların gaz bırakıldıktan sonra arayla gelmesi), gerçek kayıt bankası (darbe hızının devri izlemesi, temiz çıkış, rölanti < seyir < tam gaz), her motorun ateşleme frekansı,
+gaz kilidi, ses motoru (rölanti, seyir, tam gaz, kesici, patlama; patlamaların yalnız rejen frende, aralıklı seriler halinde gelmesi), gerçek kayıt bankası (darbe hızının devri izlemesi, temiz çıkış, rölanti < seyir < tam gaz), her motorun ateşleme frekansı,
 jet türbin gecikmesi / ard yakıcı / ses duvarı, elde tutma füzyonu (0-6 m/s² el sarsıntısı, telefon
 ±15° dönerken), kamerasız elde GPS + ivmeölçer füzyonu (sarsıntı 0-6 m/s², temiz ve %4 bozuk GPS; eski yöntemden kötü olmaması, sahte fren) ve tek bozuk GPS ölçümü, yapay zekânın rakam olmayanı reddetmesi kontrol edilir;
 örnek sesler `togg-v8/test/out/*.wav` olarak yazılır.

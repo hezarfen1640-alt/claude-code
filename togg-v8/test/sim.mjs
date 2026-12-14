@@ -496,32 +496,56 @@ const check = (name, ok, info) => {
     `1° GÜÇ = ${bot.k.toFixed(2)} W/kg (gerçek ${kTrue.toFixed(2)}), 1° ŞARJ = ${bot.kr.toFixed(2)} (gerçek ${krTrue.toFixed(2)}), ${bot.n} örnek`);
 }
 
-// gaz bırakınca patlamalar: hemen değil, yavaşlarken arayla
+// patlamalar: yalnız gaz kesik + rejen frenlemede; hemen değil, aralıklı seriler
+// (bazen tek büyük, bazen 2-4 küçük), tek seferde değil birkaç kez
 {
-  const sr = 48000, first = [], gaps = [], counts = [];
-  let reThrottle = 0;
-  for (let k = 0; k < 30; k++) {
-    const d = new EngineDSP(sr), times = [];
+  const sr = 48000;
+  /** senaryo: 1. sn'de gaz kesilir; rejen (0..1) verilir; isteğe bağlı gaz geri / kesici */
+  const run = ({ regen = 0.6, back = null, limiter = false, regenEnd = null, dur = 6 } = {}) => {
+    const d = new EngineDSP(sr), ev = [];
     d.set({ on: true, volume: 1, rpm: 5000, load: 1, pops: 0.85 });
     d.rpm = 5000; d.on = 1; d.load = 1;
     const tp = d.triggerPop.bind(d); let n = 0;
-    d.triggerPop = (a, b) => { times.push(n / sr); tp(a, b); };
+    d.triggerPop = (a, b) => { ev.push({ t: n / sr, big: b }); tp(a, b); };
     const L = new Float32Array(128), R = new Float32Array(128);
-    for (n = 0; n < sr * 4; n += 128) {
-      if (n === sr) d.set({ load: 0, rpm: 3500 });          // 1. sn: gaz bırakıldı, devir düşüyor
-      if (k % 5 === 4 && n === Math.round(sr * 2.4 / 128) * 128) d.set({ load: 0.6 });   // bazen gaz geri
+    const at = (s) => n === Math.round((sr * s) / 128) * 128;
+    for (n = 0; n < sr * dur; n += 128) {
+      if (limiter && n === 0) d.set({ limiter: true, rpm: 7900 });
+      if (at(1)) d.set({ load: 0, rpm: 3500, limiter: false, regen });
+      if (back != null && at(back)) d.set({ load: 0.6 });
+      if (regenEnd != null && at(regenEnd)) d.set({ regen: 0 });
       d.process(L, R);
     }
-    const t = times.filter((x) => x >= 1);
-    if (k % 5 === 4) { reThrottle += times.filter((x) => x > 2.5).length; continue; }
-    if (t.length) first.push(t[0] - 1);
-    for (let i = 1; i < t.length; i++) gaps.push(t[i] - t[i - 1]);
-    counts.push(t.length);
-  }
+    return ev;
+  };
   const med = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1];
-  const fMin = Math.min(...first), gMed = med(gaps), cMed = med(counts);
-  check('patlama: gaz bırakınca hemen değil, yavaşlarken arayla', fMin >= 0.29 && med(first) < 0.7 && gMed > 0.15 && gMed < 0.6 && cMed >= 3 && cMed <= 12 && reThrottle === 0,
-    `ilk patlama ${fMin.toFixed(2)}-${Math.max(...first).toFixed(2)} sn sonra, aralık medyanı ${gMed.toFixed(2)} sn, 3 sn'de ${cMed} patlama, gaz geri gelince ${reThrottle}`);
+  const first = [], intra = [], inter = [], bursts = [];
+  for (let k = 0; k < 30; k++) {
+    const ev = run();
+    if (!ev.length) { bursts.push(0); continue; }
+    first.push(ev[0].t - 1);
+    // seri: aralarında < 0,25 sn olan patlamalar
+    let nb = 1;
+    for (let i = 1; i < ev.length; i++) {
+      const g = ev[i].t - ev[i - 1].t;
+      if (g < 0.25) intra.push(g); else { inter.push(g); nb++; }
+    }
+    bursts.push(nb);
+  }
+  const bigSingles = (() => { let n = 0; for (let k = 0; k < 10; k++) { const ev = run(); for (let i = 0; i < ev.length; i++) {
+    const p = i ? ev[i].t - ev[i - 1].t : 9, q = i < ev.length - 1 ? ev[i + 1].t - ev[i].t : 9;
+    if (ev[i].big && p > 0.25 && q > 0.25) n++; } } return n; })();
+  const multiSmall = intra.length;
+  const coast = [0, 1, 2].reduce((s) => s + run({ regen: 0 }).length, 0);           // gaz kesik ama rejen yok
+  const lim = [0, 1, 2].reduce((s) => s + run({ regen: 0, limiter: true, dur: 1 }).length, 0);   // kesicide
+  const back = [0, 1, 2, 3].reduce((s) => s + run({ back: 2.4 }).filter((e) => e.t > 2.5).length, 0);
+  const stop = [0, 1, 2, 3].reduce((s) => s + run({ regenEnd: 2.4 }).filter((e) => e.t > 2.9).length, 0);
+  const fMin = Math.min(...first);
+  check('patlama: yalnız rejen frende, aralıklı seriler (tek büyük / birkaç küçük)',
+    fMin >= 0.29 && med(first) < 0.7 && med(bursts) >= 3 && med(bursts) <= 7 && Math.max(...intra) < 0.2 && Math.min(...inter) >= 0.4 &&
+    bigSingles >= 5 && multiSmall >= 10 && coast === 0 && lim === 0 && back === 0 && stop === 0,
+    `ilk ${fMin.toFixed(2)}-${Math.max(...first).toFixed(2)} sn sonra, ${med(bursts)} seri (medyan), seri içi ≤${Math.max(...intra).toFixed(2)} sn, seriler arası ${Math.min(...inter).toFixed(2)}-${Math.max(...inter).toFixed(2)} sn; ` +
+    `tek büyük ${bigSingles}, küçük seri aralığı ${multiSmall}; rejensiz ${coast}, kesicide ${lim}, gaz geri ${back}, rejen bitince ${stop}`);
 }
 
 // 5) Varsayılan gerçek patlama kütüphanesi (sounds/pops.wav + pops.json)
@@ -543,7 +567,7 @@ const check = (name, ok, info) => {
   const L = new Float32Array(48000 * 2), R = new Float32Array(48000 * 2);
   let maxVoices = 0;
   for (let i = 0; i < L.length; i += 128) {
-    if (i <= 24000 && i + 128 > 24000) d.set({ load: 0, rpm: 4200 });
+    if (i <= 24000 && i + 128 > 24000) d.set({ load: 0, rpm: 4200, regen: 0.8 });
     d.process(L.subarray(i, i + 128), R.subarray(i, i + 128));
     maxVoices = Math.max(maxVoices, d.voices.length);
   }

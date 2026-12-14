@@ -73,6 +73,18 @@ export function ringLoad(pf, rf, v) {
   return 0;
 }
 
+/**
+ * Egzoz patlamaları için rejen frenleme şiddeti 0..1. Negatif gaz (halkada ŞARJ ya da serbest
+ * yuvarlanmadan fazla yavaşlama) frenleme ivmesine çevrilir: ~0,5 m/s² altı yok sayılır
+ * (ölçüm gürültüsü, hafif rüzgâr), ~2 m/s²'de tam.
+ */
+export function regenLevel(load, v) {
+  if (!(load < 0)) return 0;
+  const vv = Math.max(v, 4);
+  const decel = (-load * maxTractiveForce(vv)) / (totalMass() * SPEC.rotInertia);
+  return clamp((decel - 0.5) / 1.5, 0, 1);
+}
+
 /** Garaj (demo) modu için: gaz 0..1 iken ivme. Gaz yoksa tek pedal rejen. */
 export function simulateAccel(throttle, v, grade = 0) {
   const m = totalMass() * SPEC.rotInertia;

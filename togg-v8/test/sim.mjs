@@ -1136,5 +1136,14 @@ function gpsHandRun({ SHAKE = 1, seed = 3, sigG = 0.15, outl = true, T = 40, imu
     `bas: ${Math.round(r0)} → ${Math.round(tgt.rpm)} dev/dk, %90'a ${t90 && t90.toFixed(2)} sn, en hızlı ${Math.round(maxRate)} dev/dk/sn · bırak: ses %90 ${s90 && s90.toFixed(2)} sn, devir yarıya ${r50 && r50.toFixed(2)} sn`);
 }
 
+// sürüm: koddaki sürüm sunucudaki version.json ile aynı olmalı (telefon güncel mi, bununla anlaşılır)
+{
+  const fs = await import('fs');
+  let vj = null, vc = null;
+  try { vj = JSON.parse(fs.readFileSync(new URL('../version.json', import.meta.url))).v; } catch (_) {}
+  try { vc = (await import('../js/version.js')).VERSION; } catch (_) {}
+  check('sürüm: kod ile version.json aynı', vj != null && vj === vc, `kod ${vc}, version.json ${vj}`);
+}
+
 console.log(fails ? `\n${fails} test başarısız` : '\nTüm testler geçti');
 process.exit(fails ? 1 : 0);

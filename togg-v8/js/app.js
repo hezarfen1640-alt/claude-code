@@ -8,6 +8,7 @@ import { LiveView } from './camui.js';
 import { ENGINES, engineById } from './engines.js';
 import { Engine3D } from './engine3d.js';
 import { HandheldFusion } from './handheld.js';
+import { VERSION } from './version.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
@@ -432,6 +433,37 @@ $('pops').oninput = (e) => {
   audio.send({ pops: S.pops });
   save('togg-v8-pops', S.pops);
 };
+// ---------- sürüm: telefondaki uygulama güncel mi ----------
+// Sunucu dosyaları ~10 dk önbellekte tutar: yeni yayından sonra telefon eski (ya da yarı eski)
+// dosyaları çalıştırabilir. Açılışta sunucudaki sürüme bakılır; farklıysa güncelleme önerilir.
+$('ver').textContent = VERSION;
+async function checkVersion() {
+  const st = $('verState');
+  try {
+    const r = await fetch(new URL('../version.json', import.meta.url), { cache: 'no-store' });
+    const v = (await r.json()).v;
+    const old = v && v !== VERSION;
+    st.textContent = old ? `· yeni sürüm var (${v})` : '· güncel ✓';
+    st.className = old ? 'new' : 'ok';
+    $('update').hidden = !old;
+    if (old) msg(`Yeni sürüm var (${v}). Ayarlar › Güncelle'ye dokun.`, true, 0);
+  } catch (_) {
+    st.textContent = '· denetlenemedi (internet yok)';
+    st.className = '';
+  }
+}
+// güncelle: sayfanın yüklediği her dosyayı önbelleği atlayarak yeniden indir, sonra yeniden başlat
+$('update').onclick = async () => {
+  $('update').disabled = true;
+  $('verState').textContent = '· indiriliyor…';
+  const urls = new Set([location.href.split('#')[0], new URL('../version.json', import.meta.url).href]);
+  for (const e of performance.getEntriesByType('resource')) if (e.name.startsWith(location.origin)) urls.add(e.name);
+  await Promise.all([...urls].map((u) => fetch(u, { cache: 'reload' }).catch(() => null)));
+  location.reload();
+};
+checkVersion();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
+
 $('relearn').onclick = () => {
   axis.reset();
   bot.reset();

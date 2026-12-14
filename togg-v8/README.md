@@ -65,6 +65,10 @@ herhangi bir statik HTTPS sunucusuna koymak yeterli (derleme yok):
 
 Açtıktan sonra "Ana ekrana ekle" ile tam ekran uygulama gibi kullanılır.
 
+## Güncel mi?
+
+Ayarlar › **Sürüm** satırı uygulamanın sürümünü gösterir (ör. `14.12.2026-4`) ve sunucudakiyle karşılaştırır: "güncel ✓" ya da "yeni sürüm var". Sunucu dosyaları ~10 dk önbellekte tutar; yeni yayından hemen sonra telefon eski (ya da yarı eski) dosyaları çalıştırabilir. Uygulama açılışta ve öne her gelişinde sunucudaki `version.json`'a bakar; yeni sürüm varsa altta uyarı çıkar, **Güncelle** düğmesi tüm dosyaları önbelleği atlayarak yeniden indirip uygulamayı yeniden başlatır. Her yayında `js/version.js` ve `version.json` birlikte artırılır (test ikisinin aynı olduğunu denetler).
+
 ## Kullanım
 
 1. Telefonu tutucuya sabitle (dik ya da yatay, fark etmez).
@@ -129,6 +133,7 @@ arka plan uğultusunu doğal bir sönümle temizler ve `sounds/pops.wav` + `soun
 - `js/screencam.js`: kamerayla Togg ekranından hız rakamı ve GÜÇ/ŞARJ halkası okuma
 - `js/camui.js`: canlı kamera görünümü (algılananı gösterir)
 - `js/digitnet.js`: rakam tanıma ağı ağırlıkları (`tools/train_digits.*` ile üretilir)
+- `js/version.js`, `version.json`: uygulama sürümü (telefon güncel mi denetimi)
 - `js/handheld.js`: elde tutma füzyonu (jiroskop yönü, ileri yön öğrenimi, sarsıntıya göre ağırlık, GPS ivme süzgeci)
 - `js/engines.js`: motor profilleri · `js/engine3d.js` + `js/vendor/three.module.min.js`: 3D model
 - `js/vehicle.js`: Togg modeli, yük tahmini, sanal devir

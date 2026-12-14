@@ -85,7 +85,8 @@ input[type=range]{width:100%;accent-color:var(--teal);height:36px;margin:0}
 dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 14px;margin:0;font-size:13px}
 dt{color:var(--mute)}dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
 .small{font-size:12px;color:var(--mute);margin:0}
-#relearn,#camReset{min-height:44px}
+#relearn,#camReset,#update{min-height:44px}
+.ver{margin:0;font-size:14px;color:var(--mute)}.ver b{color:var(--ink);font-variant-numeric:tabular-nums}.ver .new{color:#ffb4a8}.ver .ok{color:#7ee2a8}
 .icon[aria-pressed=true]{color:var(--teal);border-color:var(--teal)}
 .icon.lock{color:#3ddc84;border-color:#3ddc84}
 #engBtn{min-height:44px;padding:4px 12px;border-radius:12px;font-weight:800;font-size:17px;letter-spacing:.04em;color:var(--teal);display:flex;align-items:center;gap:6px;flex:none}
@@ -223,6 +224,9 @@ h3.sec{margin:0;font-size:13px;font-weight:600;color:var(--mute);letter-spacing:
     <h3 class="sec">Öğrenilenler</h3>
     <button id="camReset" type="button">Kamera öğrenimini sıfırla</button>
     <button id="relearn" type="button">Telefonu yerleştirdim, sensörleri yeniden öğren</button>
+    <h3 class="sec">Sürüm</h3>
+    <p class="ver">Sürüm <b id="ver">-</b> <span id="verState">denetleniyor…</span></p>
+    <button id="update" type="button" hidden>Güncelle (yeni sürümü yükle)</button>
     <details>
       <summary>Teknik ayrıntılar</summary>
       <section class="bot" aria-label="Kamera">

@@ -935,7 +935,8 @@ export class ScreenCam {
   async start() {
     if (this.running) return;
     // ön kamera değil arka; 60 kare/sn istenir: poz süresi en çok 1/60 sn olur (titreşimde daha az
-    // bulanıklık) ve netlik seçimi için daha çok kare gelir
+    // bulanıklık) ve netlik seçimi için daha çok kare gelir. Pozlamaya dokunulmaz: eksi pozlama
+    // (denendi) görüntüyü karartıp güç halkasını okunmaz yapıyordu.
     const want = (id) => ({
       video: {
         ...(id ? { deviceId: { exact: id } } : { facingMode: { ideal: 'environment' } }),
@@ -962,12 +963,6 @@ export class ScreenCam {
     }
     const tr = this.stream.getVideoTracks()[0];
     try { await tr.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (_) {}
-    // Togg ekranı kendinden ışıklı, çevresi koyu: otomatik pozlama ekranı patlatır ve poz süresini
-    // uzatır. Biraz eksi pozlama rakamları keskinleştirir, titreşim bulanıklığını azaltır.
-    try {
-      const c = tr.getCapabilities ? tr.getCapabilities() : {};
-      if (c.exposureCompensation) await tr.applyConstraints({ advanced: [{ exposureCompensation: Math.max(c.exposureCompensation.min, -1) }] });
-    } catch (_) {}
     this.video.srcObject = this.stream;
     await this.video.play();
     if (!this.T) this.T = this.templates();
@@ -1129,7 +1124,9 @@ export class ScreenCam {
         if (a && plausibleRead(a.res, c.count) && a.h > 0.5 * c.h) { reads.push(a); n++; }
         if (n >= 3) break;
       }
-      best = this.pickSpeed(reads);
+      // GPS'le çeliştiği için bırakılan yer (batarya yüzdesi) 5 sn aday olmaz
+      const B = this.ban && t < this.ban.until && this.ban.cx != null ? this.ban : null;
+      best = this.pickSpeed(B ? reads.filter((r) => Math.hypot(r.cx - B.cx, r.cy - B.cy) > 2.5 * B.h) : reads);
       if (best && (best.confirmed || !(this.ref && this.ref.g))) break;
     }
     // kilit tazeyken uzaktaki doğrulanmamış bir sayıya (batarya yüzdesi) atlama
@@ -1226,7 +1223,7 @@ export class ScreenCam {
     if (a) {
       this.lock = { cx: a.cx, cy: a.cy, h: a.h, ang: a.ang, bw: a.bw, n: a.res.boxes.length, t };
       this.last.anchor = { ...a, t, rot: this.rot };
-      this.acceptSpeed(a.res, tMeas, a.weak);
+      this.acceptSpeed(a.res, tMeas, a.weak, a);
       // batarya: sayı okunduysa o (kesin), yoksa halkanın alt yarısındaki dolgu
       if (p && a.battery != null) p.battery = a.battery / 100;
       if (this.last.dial) this.last.dial.rot = this.rot;
@@ -1280,10 +1277,29 @@ export class ScreenCam {
     }
   }
 
-  acceptSpeed(res, tMeas, weak = false) {
+  /** a: okunan sayının işaret noktası ({cx, cy, h, confirmed}); yoksa yer denetimi yapılmaz */
+  acceptSpeed(res, tMeas, weak = false, a = null) {
     if (!res || res.conf < 0.35 || res.value > 260) { this.pending = null; return; }
     const prev = this.last.speed;
     const dt = prev ? tMeas + this.lag - prev.t : 1;
+    // GPS hızı (km/s, göstergeye ölçekli) ya da null: kameradan bağımsız denetim
+    const gps = this.refSpeed ? this.refSpeed() : null;
+    // GPS ~1-1,5 sn geriden gelir: kamera hızı hızla değişiyorsa (sert fren) fark o kadar doğal.
+    // Batarya yüzdesi neredeyse sabittir, onun farkı bu payla örtülmez.
+    const h = (this.vHist || []).filter((p) => tMeas - p[0] < 1.5);
+    const rate = h.length >= 2 && h[h.length - 1][0] - h[0][0] > 0.4 ? Math.abs(h[h.length - 1][1] - h[0][1]) / (h[h.length - 1][0] - h[0][0]) : 0;
+    const gpsFar = gps != null && Math.abs(res.value - gps) > Math.max(20, 0.3 * gps) + 1.6 * rate;
+    // Yanlış sayıya kilitlenme (batarya yüzdesi): GPS 3 sn boyunca çok farklı diyorsa kilit ve
+    // kabul edilen hız bırakılır, o yer 5 sn yasaklanır; kamera hızı yeniden arar
+    if (gpsFar && prev) {
+      if (this.gpsOffT == null) this.gpsOffT = tMeas;
+      else if (tMeas - this.gpsOffT > 3) {
+        const L = this.lock || (prev.cx != null ? prev : null);
+        this.ban = L ? { cx: L.cx, cy: L.cy, h: L.h || 30, until: tMeas + this.lag + 5 } : { until: tMeas + this.lag + 5 };
+        this.lock = null; this.last.speed = null; this.pending = null; this.gpsOffT = null; this.vHist = [];
+        return;
+      }
+    } else this.gpsOffT = null;
     // önceki kabul edilen hızın akla yatkın devamı (en çok ~0,45 g): tek okumayla hemen kabul.
     // Hızlanıp yavaşlarken sayı her 0,2-0,3 sn'de değişir; yavaş telefonda aynı sayıyı iki kez
     // yakalamak beklenirse okuma 1-1,5 sn geride kalıyordu.
@@ -1295,16 +1311,38 @@ export class ScreenCam {
     const q = this.pending, pt = q ? tMeas - q.t : 9;
     const pair = !cont && q && !weak && !q.weak && q.value !== res.value && res.conf >= 0.65 && q.conf >= 0.65 &&
       pt > 0 && pt < 1 && Math.abs(res.value - q.value) <= 1.5 + 16 * pt;
+    // ok: bu sayı batarya yüzdesiyle doğrulandı. Sonraki kareler kilit yolundan doğrulamasız gelir:
+    // aynı sayının ya da akla yatkın devamının okunduğu sürece doğrulama sürer
+    const okNow = !!(a && a.confirmed);
     if (!cont && !pair && (!q || q.value !== res.value)) {
-      this.pending = { value: res.value, n: 1, t: tMeas, conf: res.conf, weak };
+      this.pending = { value: res.value, n: 1, t: tMeas, conf: res.conf, weak, ok: okNow };
       return;
     }
-    if (cont || pair) this.pending = { value: res.value, n: 2, t: tMeas, conf: res.conf, weak };
-    else { q.n++; q.t = tMeas; q.conf = res.conf; }
+    const ok = okNow || !!(q && q.ok && (pair || q.value === res.value));
+    if (cont || pair) this.pending = { value: res.value, n: 2, t: tMeas, conf: res.conf, weak, ok };
+    else { q.n++; q.t = tMeas; q.conf = res.conf; q.ok = ok; }
     if (weak && this.pending.n < 3) return;
-    // fiziksel olarak imkansız sıçramaları ele (en fazla ~1,1 g)
-    if (prev && dt < 2 && Math.abs(res.value - prev.value) > 3 + 40 * dt && this.pending.n < 4) return;
-    this.last.speed = { value: res.value, t: tMeas + this.lag, conf: res.conf };
+    // Büyük sıçrama (akla yatkın devamı değil) hem değer hem yer değiştiriyorsa başka bir sayıdır
+    // (batarya yüzdesi hız rakamından ~8 rakam boyu uzakta): yalnız tekrar görmek yetmez; halkayla
+    // doğrulanmalı ya da GPS'le uyuşmalı. GPS yoksa uzun kesintiden (3 sn) sonra eski kural.
+    // Ekran yerleşimi: yeni sayı son hız rakamına göre tam güç kadranının merkezindeyse batarya
+    // yüzdesidir (kesinti ne kadar sürerse sürsün, telefon tam o kadar kaymış olamaz). Tersine
+    // eski sayı yeni sayının kadran merkezindeyse yanlış kabul edilmişti, yeni sayı hızdır.
+    const G = (this.ref && this.ref.g) || DEFAULT_G;
+    const atDial = (s, b) => { const d = dialFromAnchor({ cx: s.cx, cy: s.cy, h: s.h || b.h, ang: s.ang || 0 }, G); return Math.hypot(b.cx - d.cx, b.cy - d.cy) < 0.5 * d.r; };
+    const near = prev && a && prev.cx != null && !cont && dv > 6 && dt < 10;
+    if (near && !ok && gps == null && atDial(prev, a)) return;
+    const layoutOk = near && atDial(a, prev);
+    if (prev && !cont && dv > 6 && !layoutOk && (dt < 3 || gps != null)) {
+      const gpsOk = gps != null && Math.abs(res.value - gps) <= Math.max(8, 0.15 * gps);
+      const moved = a && prev.cx != null && Math.hypot(a.cx - prev.cx, a.cy - prev.cy) > 2.5 * (a.h || prev.h || 30);
+      if (!ok && !gpsOk && (moved || gps != null)) return;
+    }
+    // fiziksel olarak imkansız sıçramaları ele (en fazla ~1,1 g). Batarya yüzdesiyle doğrulanan
+    // sayı için değil: o zaman önceki kabul (batarya yüzdesi) yanlıştı
+    if (prev && !ok && dt < 2 && Math.abs(res.value - prev.value) > 3 + 40 * dt && this.pending.n < 4) return;
+    this.last.speed = { value: res.value, t: tMeas + this.lag, conf: res.conf, cx: a ? a.cx : undefined, cy: a ? a.cy : undefined, h: a ? a.h : undefined, ang: a ? a.ang : undefined };
+    this.vHist = (this.vHist || []).filter((p) => tMeas - p[0] < 1.5).concat([[tMeas, res.value]]);
     this.onSpeed(res.value, tMeas, res);
   }
 

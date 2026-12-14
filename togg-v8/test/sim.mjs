@@ -398,6 +398,51 @@ const check = (name, ok, info) => {
     check('kamera: kesintiden sonra sert gazda takılmaz', first < 0.4 && acc.every(([t, v]) => Math.abs(v - tv(t)) <= 1) && bad.length === 0,
       `ilk kabul ${first.toFixed(2)} sn, ${acc.length}/8 kabul · yanlış okuma dizisinden kabul edilen: ${bad.join(',') || 'yok'}`);
   }
+  // batarya yüzdesi hız sanılmaz: hız rakamı 2 sn okunamazken yalnız batarya (54) okunuyor.
+  // Eski kod aynı sayıyı 4 kez görünce "imkânsız sıçramayı" (85 → 54) kabul ediyordu (video 3: 23 sn 54'te kaldı)
+  {
+    const { ScreenCam } = await import('../js/screencam.js');
+    // hız rakamı x=300'de, batarya yüzdesi x=600'de (rakam boyu 30: ~10 rakam boyu sağda)
+    const SPD = { confirmed: false, cx: 300, cy: 200, h: 30 }, BAT = { confirmed: false, cx: 600, cy: 205, h: 30 };
+    const mk = (v0, at, gps) => { const m = { pending: null, last: { speed: { value: v0, t: 0, conf: 1, cx: at.cx, cy: at.cy, h: at.h } }, lag: 0, lock: { cx: at.cx, cy: at.cy, h: 30, t: 0 }, refSpeed: gps == null ? null : () => gps, got: [] }; m.onSpeed = (v, t) => m.got.push([t, v]); return m; };
+    const feed = (m, v, t0, t1, a) => { for (let t = t0; t <= t1 + 1e-9; t += 0.1) { if (m.lock) { m.lock.t = t; m.lock.cx = a.cx; m.lock.cy = a.cy; } ScreenCam.prototype.acceptSpeed.call(m, { value: v, conf: 1 }, t, false, a); } };
+    const g1 = mk(85, SPD, 85); feed(g1, 54, 1.8, 3.8, BAT);
+    const g0 = mk(85, SPD, null); feed(g0, 54, 1.8, 2.9, BAT);
+    // gerçek hıza dönüş: yanlış 54'ten sonra 85 okunuyor, GPS 85 diyor -> hemen kabul
+    const r1 = mk(54, BAT, 85); feed(r1, 85, 0.1, 1.0, SPD);
+    const back = r1.got.length ? r1.got[0][0] : 99;
+    // yanlış kilit: 54 sürekli "devam" okunuyor, GPS 85 diyor -> 3 sn içinde kilit bırakılır
+    const k = mk(54, BAT, 85); feed(k, 54, 0.1, 4.0, BAT);
+    const dropped = k.lock == null && k.ban != null;
+    // sert fren (180 → 10, ~8 m/s²): GPS 1,5 sn geriden geliyor, kamera doğru: kilit bırakılmamalı
+    const fb = mk(180, SPD, 180); let dropB = false;
+    for (let t = 0.1; t <= 7.0 + 1e-9; t += 0.1) {
+      const v = Math.max(10, Math.round(180 - 29 * t)), gv = Math.max(10, 180 - 29 * Math.max(0, t - 1.5));
+      fb.refSpeed = () => gv; if (fb.lock) fb.lock.t = t;
+      ScreenCam.prototype.acceptSpeed.call(fb, { value: v, conf: 1 }, t, false, SPD);
+      if (fb.lock == null) dropB = true;
+    }
+    // GPS yok, okuma 3 sn'den uzun kesildi (video 3: eski kural her sayıyı kabul ediyordu).
+    // Yeni sayı, eski hız rakamına göre tam güç kadranının merkezindeyse batarya yüzdesidir;
+    // tersine eski (yanlış) sayı yeni sayının kadran merkezindeyse yeni sayı hızdır.
+    const SPD0 = { confirmed: false, cx: 300, cy: 200, h: 30, ang: 0 }, BATp = { confirmed: false, cx: 300 + 8.55 * 30, cy: 200 + 0.3 * 30, h: 30, ang: 0 };
+    const L1 = mk(86, SPD0, null); feed(L1, 54, 3.2, 5.0, BATp);
+    const L2 = mk(54, BATp, null); L2.last.speed.t = -3.5; feed(L2, 90, 0.1, 1.0, SPD0);
+    const L2t = L2.got.length ? L2.got[0][0] : 99;
+    // telefon başka yere çevrildi (kadran yerleşimine uymuyor): uzun kesintiden sonra kabul edilir
+    const L3 = mk(86, SPD0, null); feed(L3, 60, 3.2, 4.0, { confirmed: false, cx: 120, cy: 90, h: 30, ang: 0 });
+    // yanlış 54'ten sonra hız bir karede batarya yüzdesiyle doğrulandı (90), sonraki kareler kilit
+    // yolundan doğrulamasız geliyor (91, 91, 92): doğrulama sürmeli (video 3: 2,6 sn reddediliyordu)
+    const L4 = mk(54, BATp, null);
+    [[0.1, 90, true], [0.2, 91, false], [0.3, 91, false], [0.4, 92, false]].forEach(([t, v, c], i) =>
+      ScreenCam.prototype.acceptSpeed.call(L4, { value: v, conf: 1 }, t, false, { ...SPD0, cx: 300 + 8 * (i % 2), confirmed: c }));
+    const L4t = L4.got.length ? L4.got[0][0] : 99;
+    check('kamera: GPS\'siz de batarya yüzdesi yerinden tanınır', L1.got.length === 0 && L2t <= 0.3 && L3.got.length > 0 && L4t <= 0.2,
+      `kesintiden sonra kadran merkezindeki 54 kabul ${L1.got.length}, yanlış 54'ten hıza dönüş ${L2t.toFixed(1)} sn, doğrulanmış hıza dönüş ${L4t.toFixed(1)} sn, başka yerdeki sayı kabul ${L3.got.length}`);
+    check('kamera: sert frende GPS gecikmesi kilidi bırakmaz', !dropB && fb.got.length >= 65, `kabul ${fb.got.length}/70, kilit bırakıldı: ${dropB ? 'evet' : 'hayır'}`);
+    check('kamera: batarya yüzdesi hız sanılmaz', g1.got.length === 0 && g0.got.length === 0 && back <= 0.4 && dropped,
+      `GPS'le kabul ${g1.got.length}, GPS'siz kabul ${g0.got.length}, gerçek hıza dönüş ${back.toFixed(1)} sn, yanlış kilit bırakıldı: ${dropped ? 'evet' : 'hayır'}`);
+  }
   // netlik: hareket bulanıklığı (yatay ya da dikey) netlik ölçüsünü belirgin düşürür, ışık düşürmez
   {
     const W = 96, H = 38, img = new Float32Array(W * H);

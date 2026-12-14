@@ -301,6 +301,12 @@ const cam = new ScreenCam({
     }
   },
 });
+// GPS hızı kameraya bağımsız denetim: kamera yanlış sayıya (batarya yüzdesi) kilitlenirse yakalanır
+cam.refSpeed = () => {
+  const g = S.gps;
+  if (S.mode !== 'drive' || !g || now() - g.t > 2 || !(g.acc < 30)) return null;
+  return g.v * 3.6 * S.k;
+};
 const camBtn = $('camBtn');
 // vizör: kamera açıkken küçük canlı görüntü (yeşil çerçeve = Togg ekranına kilitli)
 const thumb = $('camThumb');

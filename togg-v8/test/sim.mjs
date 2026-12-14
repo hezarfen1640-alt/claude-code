@@ -280,6 +280,56 @@ const check = (name, ok, info) => {
     }
     check('kamera: yatay/ters tutuş dönüşümü', ok, '0/90/180/270°');
   }
+  // tutuş yönü ve tema araması. Video 4: kamera açılırken 4 boş kareden sonra ters yöne geçip duvar
+  // kâğıdındaki desenden "1" okuyor ve orada kalıyordu (Togg 79 iken 1). Video 3: 4 sn okuma yokken
+  // dört yön de denenip tema değişince düz yönde yanlış temayla çöp (4, 9, 7) okuyordu.
+  // Kural: ana yön (düz/varsayılan tema ya da bir kez doğrulanmış) hiç bırakılmaz; okuma yokken
+  // her 3 karede birinde diğer yön/temalar denenir, yalnız doğrulanırsa (batarya yerinde) geçilir.
+  {
+    const { orientPlan, orientResult } = await import('../js/screencam.js');
+    // scene(t, rot, light) -> [okundu mu, doğrulandı mı]; dönüş: kullanılan okumalar ve ana yön geçmişi
+    const run = (s, t0, t1, scene) => {
+      const used = [], bases = new Set([s.rot + (s.light ? 'L' : 'D')]); let probeUsed = 0;
+      for (let t = t0; t <= t1 + 1e-9; t += 1 / 30) {
+        const pl = orientPlan(s, t), [read, conf] = scene(t, pl.rot, pl.light);
+        const probe = pl.rot !== s.rot || pl.light !== s.light;
+        const use = orientResult(s, t, pl, read, conf);
+        if (use) used.push([t, pl.rot, pl.light]);
+        if (use && probe && !conf) probeUsed++;
+        bases.add(s.rot + (s.light ? 'L' : 'D'));
+      }
+      return { used, bases, probeUsed };
+    };
+    const S0 = () => ({ rot: 0, light: true });
+    // a) açılışta 0,6 sn boş kare, sonra düzde okuma: ana yön değişmez, okumalar hemen kullanılır
+    const a = run(S0(), 0, 3, (t, r, l) => [t > 0.6 && r === 0 && l, false]);
+    // b) ters yönde desenden "1" (doğrulanmamış), düzde gerçek hız: hep düz, desen hiç kullanılmaz
+    const b = run(S0(), 0, 5, (t, r, l) => [r === 180 || (r === 0 && l && t > 2), false]);
+    const bBad = b.used.filter((u) => u[1] !== 0).length;
+    // c) video 3: 4 sn hiçbir şey okunmuyor, sonra düzde okunuyor: 4 sn'den hemen sonra kullanılır
+    const c = run(S0(), 0, 6, (t, r, l) => [r === 0 && (l ? t > 4 : true), false]);   // yanlış temada çöp
+    const cFirst = c.used.length ? c.used[0][0] : 99, cWrongTheme = c.used.filter((u) => !u[2]).length;
+    // d) telefon gerçekten ters: yalnız 180°'de okunur ve doğrulanır -> 3 sn içinde ters yöne geçilir
+    const ds = S0(); const d = run(ds, 0, 4, (t, r, l) => [r === 180 && l, r === 180 && l]);
+    // d2) telefon yan (90°): düz yönde desen okunuyor (doğrulanmamış "8"), 270° denemesinde doğrulanır -> 2 sn içinde geçilir
+    const gs = S0(); const g2 = run(gs, 0, 4, (t, r, l) => [l && (r === 0 || r === 270), l && r === 270]);
+    const g2t = g2.used.find((u) => u[1] === 270);
+    // e) açık temalı ekran (koyu rakam): yalnız tema değişince doğrulanır -> geçilir
+    const es = S0(); run(es, 0, 4, (t, r, l) => [r === 0 && !l, r === 0 && !l]);
+    // f) doğrulanmış düz yön, sonra 6 sn okunamıyor: ana yön bırakılmaz
+    const f = run(S0(), 0, 8, (t, r, l) => [r === 0 && l && (t < 1 || t > 7), r === 0 && l && t < 0.5]);
+    // g) video 3, 51,6. sn: düz yön açılışta doğrulandı, sonra kilitle kesintisiz okunuyor (batarya
+    // sayısı her karede görünmüyor). Koyu tema denemesinde yanlışlıkla "doğrulanan" çöp ("9", Togg 95)
+    // ana yönü almamalı: doğrulanmış okumadan kopmadan süren okumalar ana yönü doğrulanmış tutar
+    const gg = S0(); const g = run(gg, 0, 30, (t, r, l) => [r === 0, r === 0 && (l ? t < 0.5 : true)]);
+    const gProbe = g.used.filter((u) => u[1] !== 0 || !u[2]).length;
+    check('kamera: tutuş yönü/tema yalnız doğrulanınca değişir',
+      a.bases.size === 1 && a.used.length > 40 && b.bases.size === 1 && bBad === 0 && cFirst < 4.1 && cWrongTheme === 0 &&
+      ds.rot === 180 && d.used.length > 0 && d.used[0][0] < 3 && gs.rot === 270 && g2t && g2t[0] < 2 && es.light === false && es.rot === 0 && f.bases.size === 1 &&
+      g.bases.size === 1 && gProbe === 0 &&
+      a.probeUsed + b.probeUsed + c.probeUsed + f.probeUsed === 0,
+      `açılış ${[...a.bases]}, desen kullanıldı ${bBad}, 4 sn sonra ilk okuma ${cFirst.toFixed(2)} sn (yanlış tema ${cWrongTheme}), ters telefon -> ${ds.rot}° (${d.used.length ? d.used[0][0].toFixed(1) : '-'} sn), yan telefon (düzde desen) -> ${gs.rot}° (${g2t ? g2t[0].toFixed(1) : '-'} sn), açık tema -> ${es.light ? 'koyu' : 'açık'}, 6 sn kesinti ${[...f.bases]}, 30 sn kilitli okuma ${[...g.bases]} (deneme kullanıldı ${gProbe})`);
+  }
 
   // Togg'un sağ kadranı (fotoğraftan ölçülen oranlar): bant 0,87-0,96 R, ince açık kenar çizgileri,
   // 45°'de bölme çizgileri, GÜÇ turuncu (tepeden saat yönü), ŞARJ mavi (ters yön), her biri en çok
@@ -437,6 +487,35 @@ const check = (name, ok, info) => {
     [[0.1, 90, true], [0.2, 91, false], [0.3, 91, false], [0.4, 92, false]].forEach(([t, v, c], i) =>
       ScreenCam.prototype.acceptSpeed.call(L4, { value: v, conf: 1 }, t, false, { ...SPD0, cx: 300 + 8 * (i % 2), confirmed: c }));
     const L4t = L4.got.length ? L4.got[0][0] : 99;
+    // soğuk başlangıç (önceki hız yok): yalnız batarya yüzdesi okunuyor, GPS 85 diyor -> kabul edilmez
+    const cs = { pending: null, last: { speed: null }, lag: 0, lock: null, refSpeed: () => 85, got: [] }; cs.onSpeed = (v, t) => cs.got.push([t, v]);
+    for (let t = 0; t <= 2; t += 0.1) ScreenCam.prototype.acceptSpeed.call(cs, { value: 54, conf: 1 }, t, false, BATp);
+    const cs2 = { pending: null, last: { speed: null }, lag: 0, lock: null, refSpeed: () => 85, got: [] }; cs2.onSpeed = (v, t) => cs2.got.push([t, v]);
+    for (let t = 0; t <= 0.5; t += 0.1) ScreenCam.prototype.acceptSpeed.call(cs2, { value: 84, conf: 1 }, t, false, SPD0);
+    check('kamera: açılışta GPS\'le çelişen ilk okuma kabul edilmez', cs.got.length === 0 && cs2.got.length > 0, `54 (GPS 85) kabul ${cs.got.length}, 84 (GPS 85) kabul ${cs2.got.length}`);
+    // video 3 (GPS'siz açılış): hız bölgesi ilk saniyelerde okunamıyor, kamera batarya yüzdesine
+    // (doğrulanmamış) kilitleniyor; kilit yeri okunduğu sürece tüm kare hiç taranmıyor ve hız
+    // okunabilir olunca da 54'te kalıyordu. Doğrulanmamış kilitte arada tüm kare taranır.
+    {
+      const rd = (cx, value, confirmed) => ({ cx, cy: 300, h: 30, bw: 20, ang: 0, confirmed, res: { value, conf: 0.9, boxes: [1, 2] } });
+      const cand = (r) => ({ x0: r.cx - 30, x1: r.cx + 30, y0: 285, y1: 315, h: 30, count: 2, r });
+      const SP = cand(rd(350, 94, true)), BT = cand(rd(700, 54, false));
+      const fake = (ok) => ({ ref: { light: true, g: null }, ban: null, size: () => [1280, 720], scanFrame: ScreenCam.prototype.scanFrame,
+        candidates: (src, rx, ry, rw) => [SP, BT].filter((c) => c.r.cx >= rx && c.r.cx <= rx + rw),
+        readAt: (src, c) => ({ ...c.r }), readLocked: () => null,
+        pickSpeed: (reads) => reads.find((r) => r.confirmed) || reads[0] || null });
+      const seq = (ok) => { const f = fake(ok), out = [];
+        for (let i = 0; i < 6; i++) { const t = 1 + i * 0.1; f.lock = { cx: 700, cy: 300, h: 30, ang: 0, n: 2, t: t - 0.1, ok }; const a = ScreenCam.prototype.detect.call(f, null, t); out.push(a ? a.res.value : '-'); }
+        return out; };
+      const un = seq(false), okd = seq(true);
+      // video 4, 15,2. sn: kilit yerindeki "74" tüm kare taramasında "14" okunup doğrulandı: kilit
+      // yerindeki sayıda tarama kilit okumasının önüne geçmez (tarama yalnız başka yerdeki hızı arar)
+      const f2 = fake(false), N74 = cand(rd(700, 74, false)), N14 = cand(rd(705, 14, true)), near = [];
+      f2.candidates = (src, rx, ry, rw) => (rw >= 1280 ? [N14] : [N74]);
+      for (let i = 0; i < 6; i++) { const t = 1 + i * 0.1; f2.lock = { cx: 700, cy: 300, h: 30, ang: 0, n: 2, t: t - 0.1, ok: false }; const a = ScreenCam.prototype.detect.call(f2, null, t); near.push(a ? a.res.value : '-'); }
+      check('kamera: doğrulanmamış kilitte (batarya yüzdesi) doğrulanmış hız bulunur', un.slice(0, 3).includes(94) && okd.every((v) => v === 54) && near.every((v) => v === 74),
+        `doğrulanmamış kilit: ${un.join(' ')} · doğrulanmış kilit: ${okd.join(' ')} · kilit yerinde taramada başka okuma: ${near.join(' ')}`);
+    }
     check('kamera: GPS\'siz de batarya yüzdesi yerinden tanınır', L1.got.length === 0 && L2t <= 0.3 && L3.got.length > 0 && L4t <= 0.2,
       `kesintiden sonra kadran merkezindeki 54 kabul ${L1.got.length}, yanlış 54'ten hıza dönüş ${L2t.toFixed(1)} sn, doğrulanmış hıza dönüş ${L4t.toFixed(1)} sn, başka yerdeki sayı kabul ${L3.got.length}`);
     check('kamera: sert frende GPS gecikmesi kilidi bırakmaz', !dropB && fb.got.length >= 65, `kabul ${fb.got.length}/70, kilit bırakıldı: ${dropB ? 'evet' : 'hayır'}`);

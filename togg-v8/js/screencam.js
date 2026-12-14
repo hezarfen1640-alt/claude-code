@@ -829,6 +829,39 @@ export function edgeSharpness(g, w, h) {
 const ROTS = [0, 90, 270, 180];
 
 /**
+ * Telefonun tutuş yönü (0/90/270/180°) ve ekran teması (açık rakam = koyu tema) araması.
+ * s: {rot, light} ana yön/tema (varsayılan ya da bir kez doğrulanmış) + iç durum; değiştirilir.
+ * Ana yön hiç bırakılmaz: 1 sn okuma olmazsa ya da ana yön son 10 sn'de doğrulanmadıysa (düz yönde
+ * desen okunuyor olabilir: telefon aslında yan) her 3 karede birinde sıradaki diğer yön/tema
+ * denenir (deneme karesi); deneme yalnız doğrulanırsa (batarya yüzdesi yerleşimdeki yerinde) ana olur.
+ * Döndürülmüş ya da yanlış temalı karede okunan doğrulanmamış "sayı" desen olabilir (video 4: duvar
+ * kâğıdından "1"; video 3: yanlış temada 4, 9, 7): kullanılmaz. Kamera açılırken boş gelen kareler
+ * ya da hızın bir süre okunamaması doğru yönü kaybettirmez.
+ */
+const ORIENTS = [false, true].flatMap((flip) => ROTS.map((rot) => ({ rot, flip })));
+export function orientPlan(s, t) {
+  if (s.since == null) s.since = t;
+  s.n = (s.n || 0) + 1;
+  // ana yön son 10 sn'de doğrulanmadıysa (düz yönde desen okunuyor olabilir) denemeler sürer
+  const idle = t - (s.okT ?? -1e9) > 10 || t - Math.max(s.goodT ?? -1e9, s.since) >= 1;
+  if (!idle || s.n % 3) return { rot: s.rot, light: s.light };
+  s.k = ((s.k || 0) % (ORIENTS.length - 1)) + 1;     // 1..7: ana dışındaki yedi yön/tema
+  const o = ORIENTS[s.k];
+  return { rot: ROTS[(ROTS.indexOf(s.rot) + ROTS.indexOf(o.rot)) % ROTS.length], light: o.flip ? !s.light : s.light };
+}
+/** Bu karenin sonucu: okuma kullanılsın mı. Doğrulanmış deneme karesi ana yön/tema olur. */
+export function orientResult(s, t, plan, read, confirmed) {
+  const probe = plan.rot !== s.rot || plan.light !== s.light;
+  if (probe && !confirmed) return false;
+  if (probe) { s.rot = plan.rot; s.light = plan.light; s.since = t; }
+  // doğrulanmış okumadan kopmadan (0,6 sn'den kısa aralıklarla) süren okumalar da ana yönü
+  // doğrulanmış tutar: kilitli takipte batarya sayısı her karede görünmez
+  if (confirmed || (read && s.okT != null && s.okT === s.goodT && t - s.goodT < 0.6)) s.okT = t;
+  if (read) s.goodT = t;
+  return read;
+}
+
+/**
  * Ana arka kamera (optik sabitleme genelde yalnız bundadır). Android: "camera2 0, facing back"
  * (en küçük numaralı arka kamera); iOS: "Back Camera" (geniş açı/tele/çift değil).
  * Etiket yoksa ya da tek arka kamera varsa null (tarayıcının seçtiği kalır).
@@ -863,13 +896,11 @@ export class ScreenCam {
     this.ref = this.loadRef() || { light: true, g: { ...DEFAULT_G }, rot: 0, n: 0 };
     this.miss = 0;                  // rakam okunuyor ama güç halkası bulunamayan kare sayısı
     this.lastFind = 0;
-    this.rotTried = 0;
     this.dCv = document.createElement('canvas'); this.dCtx = ctx2d(this.dCv);   // arama
     this.sCv = document.createElement('canvas'); this.sCtx = ctx2d(this.sCv);   // rakam okuma
     this.gCv = document.createElement('canvas'); this.gCtx = ctx2d(this.gCv);   // güç halkası
     this.rCv = document.createElement('canvas'); this.rCtx = ctx2d(this.rCv);   // döndürülmüş kare
     this.rot = this.ref && this.ref.rot ? this.ref.rot : 0;   // telefon tutuş yönü (kendiliğinden bulunur)
-    this.noRead = 0;
     this.fontT = null;
     this.T = null;
     this.learned = this.loadLearned();
@@ -890,7 +921,7 @@ export class ScreenCam {
   get refLearned() { return this.ref.n || 0; }
   resetRef() {
     this.ref = { light: true, g: { ...DEFAULT_G }, rot: 0, n: 0 };
-    this.rot = 0; this.lock = null;
+    this.rot = 0; this.lock = null; this.orient = null;
     try { localStorage.removeItem(REF_KEY); localStorage.removeItem('togg-v8-camid'); } catch (_) {}
   }
   // kilit göstergesi: tek tük okunamayan kare (titreme, parlama) çerçeveyi turuncuya çevirmesin
@@ -1089,6 +1120,13 @@ export class ScreenCam {
     const [W, H] = this.size(src);
     const light = this.ref ? this.ref.light : true;
     const L = this.lock && t - this.lock.t < 1.5 ? this.lock : null;
+    // kilit hiç doğrulanmadıysa (açılışta hız okunamazken batarya yüzdesine kilitlenmiş olabilir)
+    // 3 karede bir tüm kare de taranır: başka yerde doğrulanmış bir hız bulunursa oraya geçilir
+    // (kilit yerindeki sayıyı kilit okuması okur; taramadaki farklı okuması onun önüne geçmez)
+    if (L && !L.ok && (this.scanN = (this.scanN || 0) + 1) % 3 === 1) {
+      const b = this.scanFrame(src, t, W, H, light).best;
+      if (b && b.confirmed && Math.hypot(b.cx - L.cx, b.cy - L.cy) > 2.5 * L.h) return b;
+    }
     if (L) {
       // son yerin çevresi: daha hızlı ve daha keskin (batarya yüzdesi bu bölgeye girmez)
       const rw = Math.min(W, L.h * 10), rh = Math.min(H, L.h * 4.5);
@@ -1106,9 +1144,19 @@ export class ScreenCam {
         if (a && plausibleRead(a.res, a.res.boxes.length) && (!L.n || a.res.boxes.length >= L.n - 1) && a.h > 0.6 * L.h && a.h < 1.5 * L.h) return a;
       }
     }
-    // tüm kare: pencere, havalandırma gibi büyük şekiller de aday çıkar; çok sayılı olanlar önce.
-    // Telefon uzaktaysa küçük rakamlar düşük çözünürlükte birbirine yapışır: hız
-    // doğrulanamazsa ikinci geçiş iki kat keskin.
+    const { best, reads } = this.scanFrame(src, t, W, H, light);
+    // kilit tazeyken uzaktaki doğrulanmamış bir sayıya (batarya yüzdesi) atlama
+    if (L && best && !best.confirmed && Math.hypot(best.cx - L.cx, best.cy - L.cy) > 2.5 * L.h) {
+      const near = reads.find((r) => Math.hypot(r.cx - L.cx, r.cy - L.cy) < 2.5 * L.h);
+      return near || null;
+    }
+    return best;
+  }
+
+  /** Tüm kare: pencere, havalandırma gibi büyük şekiller de aday çıkar; çok sayılı olanlar önce.
+   * Telefon uzaktaysa küçük rakamlar düşük çözünürlükte birbirine yapışır: hız
+   * doğrulanamazsa ikinci geçiş iki kat keskin. */
+  scanFrame(src, t, W, H, light) {
     const reads = [];
     const sc0 = 480 / Math.max(W, H);
     let best = null;
@@ -1129,12 +1177,7 @@ export class ScreenCam {
       best = this.pickSpeed(B ? reads.filter((r) => Math.hypot(r.cx - B.cx, r.cy - B.cy) > 2.5 * B.h) : reads);
       if (best && (best.confirmed || !(this.ref && this.ref.g))) break;
     }
-    // kilit tazeyken uzaktaki doğrulanmamış bir sayıya (batarya yüzdesi) atlama
-    if (L && best && !best.confirmed && Math.hypot(best.cx - L.cx, best.cy - L.cy) > 2.5 * L.h) {
-      const near = reads.find((r) => Math.hypot(r.cx - L.cx, r.cy - L.cy) < 2.5 * L.h);
-      return near || null;
-    }
-    return best;
+    return { best, reads };
   }
 
   /** Hız mı batarya yüzdesi mi: bkz. pickSpeed */
@@ -1175,6 +1218,12 @@ export class ScreenCam {
   /** canSkip: bu kare bulanıksa işlemeden dön (false), sonraki kare denensin */
   process(t, canSkip = false) {
     const tMeas = t - this.lag;
+    // tutuş yönü/tema: ana yönde ya da (okuma yokken her 3 karede bir) başka bir yönde dene (bkz. orientPlan)
+    const os = this.orient || (this.orient = { rot: this.rot, light: this.ref.light });
+    const plan = orientPlan(os, t);
+    const probe = plan.rot !== os.rot || plan.light !== os.light;
+    const keep = probe ? { lock: this.lock, pending: this.pending } : null;
+    if (probe) { this.rot = plan.rot; this.ref.light = plan.light; this.lock = null; }
     const locked = !!(this.lock && t - this.lock.t < 0.6);
     const V = this.video;
     this.vw = V.videoWidth; this.vh = V.videoHeight;
@@ -1203,25 +1252,20 @@ export class ScreenCam {
       // ne batarya sayısıyla ne halkayla doğrulandı: daha çok ardışık kare istenir
       else if (!a.confirmed && !p && !locked) a.weak = true;
     }
+    if (!orientResult(os, t, plan, !!a, !!(a && a.confirmed))) {
+      // doğrulanmamış deneme karesi: ana yön/tema ve kilit olduğu gibi kalır, kare yok sayılır
+      if (probe) { this.rot = os.rot; this.ref.light = os.light; this.lock = keep.lock; this.pending = keep.pending; return true; }
+    } else if (probe) { this.lock = null; this.pending = null; }   // doğrulandı: yeni ana yön
     this.last.speedRaw = a ? a.res : null;
-    // hiçbir şey okunamıyorsa telefon yan/ters tutuluyor olabilir: sıradaki yönü dene
-    if (a) this.goodT = t;
-    // son 3 sn içinde bu yönde okunduysa telefon dönmemiştir: yön aramaya geçme, kilidi bırakma
-    if (a || locked || t - (this.goodT || -1e9) < 3) { this.noRead = 0; if (a) this.rotTried = 0; }
-    else if (++this.noRead >= 4) {
-      this.noRead = 0;
-      this.rot = ROTS[(ROTS.indexOf(this.rot) + 1) % ROTS.length];
-      this.lock = null;
-      // dört yön de denendi: açık tema (koyu rakam) olabilir
-      if (++this.rotTried >= 4) { this.rotTried = 0; this.ref.light = !this.ref.light; }
-    }
     // bot: güç kadranının yerini doğrulanmış karelerden öğrenir (fotoğraf/işaretleme yok)
     if (a && p && a.confirmed && this.last.dial && this.last.dial.fit) this.learnRef(a, this.last.dial);
     // rakam okunuyor ama halka uzun süredir yok: yerleşimi çevrede ara
     if (a && !p) this.miss++; else if (p) this.miss = 0;
     if (a && this.miss > 40 && t - this.lastFind > 1.5) { this.lastFind = t; this.findDial(src, a); }
     if (a) {
-      this.lock = { cx: a.cx, cy: a.cy, h: a.h, ang: a.ang, bw: a.bw, n: a.res.boxes.length, t };
+      // ok: kilit doğrulanmış bir okumadan kopmadan geliyor (yerinde kalan kilit)
+      const chain = locked && this.lock.ok && Math.hypot(a.cx - this.lock.cx, a.cy - this.lock.cy) < 2.5 * this.lock.h;
+      this.lock = { cx: a.cx, cy: a.cy, h: a.h, ang: a.ang, bw: a.bw, n: a.res.boxes.length, t, ok: !!(a.confirmed || chain) };
       this.last.anchor = { ...a, t, rot: this.rot };
       this.acceptSpeed(a.res, tMeas, a.weak, a);
       // batarya: sayı okunduysa o (kesin), yoksa halkanın alt yarısındaki dolgu
@@ -1300,6 +1344,8 @@ export class ScreenCam {
         return;
       }
     } else this.gpsOffT = null;
+    // önceki hız yok (açılış, kilit bırakıldı): GPS'le çok çelişen sayı ilk hız olarak alınmaz (batarya yüzdesi)
+    if (gpsFar && !prev) { this.pending = null; return; }
     // önceki kabul edilen hızın akla yatkın devamı (en çok ~0,45 g): tek okumayla hemen kabul.
     // Hızlanıp yavaşlarken sayı her 0,2-0,3 sn'de değişir; yavaş telefonda aynı sayıyı iki kez
     // yakalamak beklenirse okuma 1-1,5 sn geride kalıyordu.
@@ -1371,7 +1417,7 @@ export class ScreenCam {
       g = relativeDial(a, cx, cy, dial.r);
     }
     this.rot = rot;
-    this.lock = null;
+    this.lock = null; this.orient = null;
     return { ref: { light: a.res.light, g, rot }, anchor: a };
   }
 

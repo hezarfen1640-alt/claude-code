@@ -212,7 +212,7 @@ export class AccelBot {
   reset() {
     this.v = [];            // [t, v m/s]
     this.r = [];            // [t, halka açısı (GÜÇ +, ŞARJ −)]
-    this.meas = null; this.measT = -1e9; this.vNow = 0;
+    this.meas = null; this.measT = -1e9; this.vNow = 0; this.dtAvg = 0;
     // a·v ≈ kp·GÜÇ° + kr·ŞARJ°(−) + c  (ön kabul: çeyrek tur GÜÇ = 160 kW·0.9 / 2200 kg ≈ 65 W/kg,
     // ŞARJ yarı ölçekli). GÜÇ ve ŞARJ ayrı öğrenilir.
     this.th = [65 / 90, 40 / 90, -3];
@@ -243,16 +243,24 @@ export class AccelBot {
 
   /** Togg'dan okunan hız (m/s) ve ölçüm zamanı (sn) */
   speed(t, v) {
+    // okuma aralığı (yavaş telefonda 0,3 sn): pencere en az ~2,2 aralık olmalı, yoksa 3 nokta
+    // toplanamaz ve ivme hiç çıkmaz
+    const last = this.v.length ? this.v[this.v.length - 1][0] : null;
+    if (last != null && t - last > 0 && t - last < 1) this.dtAvg = this.dtAvg ? this.dtAvg + (t - last - this.dtAvg) * 0.5 : t - last;
     this.v.push([t, v]);
     while (this.v.length && t - this.v[0][0] > 2) this.v.shift();
     this.vNow = v;
-    const a = AccelBot.slope(this.v, t, this.win);
+    const win = this.window;
+    const a = AccelBot.slope(this.v, t, win);
     if (a == null) return;
     this.meas = Math.max(-10, Math.min(8, a)); this.measT = t;
     // öğrenme: pencere ortasındaki hızla kütle başına güç, aynı penceredeki ortalama halka
-    const x = this.meanRing(t - this.win, t);
-    if (x != null && v > 3) this.fit([x[0], x[1], 1], this.meas * Math.max(v - this.meas * this.win / 2, 0.5));
+    const x = this.meanRing(t - win, t);
+    if (x != null && v > 3) this.fit([x[0], x[1], 1], this.meas * Math.max(v - this.meas * win / 2, 0.5));
   }
+
+  /** Eğim penceresi (sn): okuma sıklığına göre 0,5–1 sn */
+  get window() { return Math.min(1, Math.max(this.win, 2.2 * (this.dtAvg || 0))); }
 
   /** Halka açısı: GÜÇ derece (+) ya da ŞARJ derece (−) */
   ring(t, deg) {
@@ -286,10 +294,10 @@ export class AccelBot {
 
   /** t anındaki ivme (m/s²) ya da null (hız ölçümü yok/bayat) */
   accel(t) {
-    if (this.meas == null || t - this.measT > 0.6) return null;
+    if (this.meas == null || t - this.measT > Math.max(0.6, 1.5 * (this.dtAvg || 0))) return null;
     const last = this.r.length ? this.r[this.r.length - 1] : null;
     if (!last || t - last[0] > 0.4) return this.meas;
-    const avg = this.meanRing(this.measT - this.win, this.measT);
+    const avg = this.meanRing(this.measT - this.window, this.measT);
     const now = this.meanRing(last[0] - 0.14, last[0]);     // son ~2 kare: okuma titremesini azaltır
     if (avg == null) return this.meas;
     // halkanın son değişimi -> ivme değişimi (düşük hızda sınırlı)

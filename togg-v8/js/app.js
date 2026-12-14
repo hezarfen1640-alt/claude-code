@@ -670,9 +670,14 @@ function tick() {
     // dururken ya da sürünürken belirgin ivme yoksa gaz yok (halka GÜÇ gösteriyorsa kalkıştır)
     if (v < 0.5 && aLong < 0.4 && !(ringAge < 0.8 && C.pow > 3)) load = Math.min(load, 0);
     kmh = v * 3.6 * S.k;
-    // kamera hızı tazeyse gösterilen hız odur (Togg ekranındaki sayı), gecikme kadar ivmeyle ileri alınır
+    // kamera hızı tazeyse gösterilen hız odur (Togg ekranındaki sayı), gecikme kadar ileri alınır.
+    // İleri alma yalnız Togg hızının kendi eğiminden (kamera ivmesi): telefon sarsılınca ivmeölçer
+    // sayıyı oynatmasın (72 iken 76-77). Sabit hızda (|a| < 0,6 m/s²) hiç ileri alınmaz: sayı titremez.
     const ca = t - S.cam.spdT;
-    if (S.cam.spd != null && ca < 0.8) kmh = Math.max(0, S.cam.spd + clamp(aLong, -6, 4) * 3.6 * Math.min(0.6, ca + cam.lag));
+    if (S.cam.spd != null && ca < 0.8) {
+      const aD = aCam != null && Math.abs(aCam) > 0.6 ? clamp(aCam, -8, 5) : 0;
+      kmh = Math.max(0, S.cam.spd + aD * 3.6 * Math.min(0.45, ca + cam.lag));
+    }
   }
   if (!S.running) load = 0; // motor kapalı: gaz yemez
 
@@ -698,7 +703,7 @@ function tick() {
     if (was < 1.8 && S.abT >= 1.8) { S.machT = t; e3d.boom(); }
   } else if (r.load < 0.75) S.abT = 0;
 
-  S.kmhShown += (kmh - S.kmhShown) * (1 - Math.exp(-dt / 0.12));
+  S.kmhShown += (kmh - S.kmhShown) * (1 - Math.exp(-dt / 0.06));
   // kadrandaki güç: motor gücü / 160 kW (− rejen)
   const vk = Math.max(S.mode === 'garage' ? S.gv : fusion.v, 1);
   const pf = (S.load * maxTractiveForce(vk) * vk) / SPEC.driveEff / PMAX;

@@ -805,7 +805,47 @@ function drawRotated(src, rot, cv, cx) {
   cx.setTransform(1, 0, 0, 1, 0, 0);
   return cv;
 }
+/**
+ * Netlik: en dik %3 kenar eğimi / parlaklık aralığı; yatay ve dikey ayrı ölçülür, zayıf olanı
+ * döner (tek yönlü sarsıntı yalnız o yöndeki kenarları yayar). Kontrast yoksa null.
+ */
+export function edgeSharpness(g, w, h) {
+  const hx = new Uint32Array(256), hy = new Uint32Array(256), hv = new Uint32Array(256);
+  for (let i = 0; i < g.length; i++) hv[Math.max(0, Math.min(255, g[i] | 0))]++;
+  for (let y = 0; y < h - 1; y++) {
+    for (let x = 0; x < w - 1; x++) {
+      const i = y * w + x;
+      hx[Math.min(255, Math.abs(g[i + 1] - g[i]) | 0)]++;
+      hy[Math.min(255, Math.abs(g[i + w] - g[i]) | 0)]++;
+    }
+  }
+  const pct = (hist, n, q) => { let c = 0; for (let k = 0; k < 256; k++) { c += hist[k]; if (c >= q * n) return k; } return 255; };
+  const range = pct(hv, g.length, 0.98) - pct(hv, g.length, 0.05);
+  if (range < 30) return null;
+  const n = (w - 1) * (h - 1);
+  return Math.min(pct(hx, n, 0.97), pct(hy, n, 0.97)) / range;
+}
+
 const ROTS = [0, 90, 270, 180];
+
+/**
+ * Ana arka kamera (optik sabitleme genelde yalnız bundadır). Android: "camera2 0, facing back"
+ * (en küçük numaralı arka kamera); iOS: "Back Camera" (geniş açı/tele/çift değil).
+ * Etiket yoksa ya da tek arka kamera varsa null (tarayıcının seçtiği kalır).
+ */
+export function mainBackCamera(devices, curId) {
+  const back = devices.filter((d) => d.kind === 'videoinput' && /back|rear|environment|arka/i.test(d.label || ''));
+  if (back.length < 2) return null;
+  const score = (d) => {
+    const l = d.label;
+    if (/ultra|tele|depth|macro|dual|triple|wide angle|geniş/i.test(l)) return 100;
+    if (/^back camera$/i.test(l.trim())) return 0;
+    const m = /camera2?\s*(\d+)/i.exec(l);
+    return m ? 1 + +m[1] : 50;
+  };
+  const best = back.slice().sort((a, b) => score(a) - score(b))[0];
+  return score(best) < 100 ? best.deviceId : curId || null;
+}
 
 export class ScreenCam {
   constructor({ onSpeed, onPower, onStatus } = {}) {
@@ -838,7 +878,11 @@ export class ScreenCam {
     this.pending = null;
     this.lastProc = 0;
     this.procMs = 0;
+    this.minInterval = 1 / 30;      // en sık işleme aralığı (sn)
+    this.sharpRef = 0;              // net karelerin kenar keskinliği (kayan tepe)
+    this.skipped = 0;               // bulanık diye atlanan kare sayısı (tanı)
     this.lag = 0.12;                // kamera + ekran gecikmesi (sn)
+    this.nCv = document.createElement('canvas'); this.nCtx = ctx2d(this.nCv);   // netlik ölçümü
   }
 
   get calibrated() { return true; }
@@ -847,7 +891,7 @@ export class ScreenCam {
   resetRef() {
     this.ref = { light: true, g: { ...DEFAULT_G }, rot: 0, n: 0 };
     this.rot = 0; this.lock = null;
-    try { localStorage.removeItem(REF_KEY); } catch (_) {}
+    try { localStorage.removeItem(REF_KEY); localStorage.removeItem('togg-v8-camid'); } catch (_) {}
   }
   // kilit göstergesi: tek tük okunamayan kare (titreme, parlama) çerçeveyi turuncuya çevirmesin
   get locked() { return !!(this.lock && performance.now() / 1000 - this.lock.t < 1.5); }
@@ -890,15 +934,40 @@ export class ScreenCam {
 
   async start() {
     if (this.running) return;
-    this.stream = await navigator.mediaDevices.getUserMedia({
+    // ön kamera değil arka; 60 kare/sn istenir: poz süresi en çok 1/60 sn olur (titreşimde daha az
+    // bulanıklık) ve netlik seçimi için daha çok kare gelir
+    const want = (id) => ({
       video: {
-        facingMode: { ideal: 'environment' },
-        width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 },
+        ...(id ? { deviceId: { exact: id } } : { facingMode: { ideal: 'environment' } }),
+        width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 },
       },
       audio: false,
     });
+    let saved = null;
+    try { saved = localStorage.getItem('togg-v8-camid'); } catch (_) {}
+    try { this.stream = await navigator.mediaDevices.getUserMedia(want(saved)); }
+    catch (e) { if (!saved) throw e; this.stream = await navigator.mediaDevices.getUserMedia(want(null)); }
+    // optik sabitleme (OIS) donanımda ana kamerada çalışır; tarayıcı bazen geniş açı/tele
+    // kamerayı verir: ana arka kamerayı seç
+    if (!saved) {
+      try {
+        const cur = this.stream.getVideoTracks()[0];
+        const id = mainBackCamera(await navigator.mediaDevices.enumerateDevices(), cur.getSettings().deviceId);
+        if (id && id !== cur.getSettings().deviceId) {
+          this.stream.getTracks().forEach((t) => t.stop());
+          this.stream = await navigator.mediaDevices.getUserMedia(want(id));
+        }
+        localStorage.setItem('togg-v8-camid', this.stream.getVideoTracks()[0].getSettings().deviceId || '');
+      } catch (_) {}
+    }
     const tr = this.stream.getVideoTracks()[0];
     try { await tr.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (_) {}
+    // Togg ekranı kendinden ışıklı, çevresi koyu: otomatik pozlama ekranı patlatır ve poz süresini
+    // uzatır. Biraz eksi pozlama rakamları keskinleştirir, titreşim bulanıklığını azaltır.
+    try {
+      const c = tr.getCapabilities ? tr.getCapabilities() : {};
+      if (c.exposureCompensation) await tr.applyConstraints({ advanced: [{ exposureCompensation: Math.max(c.exposureCompensation.min, -1) }] });
+    } catch (_) {}
     this.video.srcObject = this.stream;
     await this.video.play();
     if (!this.T) this.T = this.templates();
@@ -917,18 +986,41 @@ export class ScreenCam {
 
   loop() {
     if (!this.running) return;
+    if (this.video.videoWidth) this.tick(performance.now() / 1000);
     const v = this.video;
-    const t = performance.now() / 1000;
-    // olabildiğince sık (en çok 30/sn): gaz ve fren gecikmesi buna bağlı; yavaş telefonda seyrekleşir
-    // (işleme süresinin 1,3 katı aralık: ana iş parçacığına çizim için pay kalır)
-    if (t - this.lastProc >= Math.max(1 / 30, (this.procMs * 1.3) / 1000) && v.videoWidth) {
-      this.lastProc = t;
-      const t0 = performance.now();
-      try { this.process(t); } catch (e) { console.warn(e); }
-      this.procMs += (performance.now() - t0 - this.procMs) * 0.1;
-    }
     if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(() => this.loop());
-    else setTimeout(() => this.loop(), 33);
+    else setTimeout(() => this.loop(), 16);
+  }
+
+  /** Her yeni kamera karesinde: sırası geldiyse işle. Bulanık kare (telefon titredi) en çok
+   *  0,12 sn atlanır, bir sonraki net kare işlenir: titreşimde okuma takılmaz. */
+  tick(t) {
+    // olabildiğince sık: gaz ve fren gecikmesi buna bağlı; yavaş telefonda seyrekleşir
+    // (işleme süresinin 1,3 katı aralık: ana iş parçacığına çizim için pay kalır)
+    const iv = Math.max(this.minInterval, (this.procMs * 1.3) / 1000), since = t - this.lastProc;
+    if (since < iv - 1e-3) return false;
+    const t0 = performance.now();
+    let done = true;
+    try { done = this.process(t, since < iv + 0.12) !== false; } catch (e) { console.warn(e); }
+    if (!done) { this.skipped++; return false; }
+    this.lastProc = t;
+    this.procMs += (performance.now() - t0 - this.procMs) * 0.1;
+    return true;
+  }
+
+  /** Kilitli rakam bölgesinin netliği: kenar dikliği (en dik %3 eğim / parlaklık aralığı).
+   *  Hareket bulanıklığı kenarı yayar, eğimi düşürür; ışıktan ve gürültüden az etkilenir. */
+  sharpness(src) {
+    const L = this.lock;
+    if (!L) return null;
+    const [W, H] = this.size(src);
+    const rw = Math.min(W, L.h * 4), rh = Math.min(H, L.h * 1.6);
+    const rx = Math.max(0, Math.min(W - rw, L.cx - rw / 2)), ry = Math.max(0, Math.min(H - rh, L.cy - rh / 2));
+    // rakam boyu ~24 piksel olacak ölçek: kenar eğimi kamera çözünürlüğünden bağımsız
+    const sc = 24 / L.h, w = Math.max(16, Math.min(160, Math.round(rw * sc))), h = Math.max(8, Math.min(64, Math.round(rh * sc)));
+    if (this.nCv.width !== w || this.nCv.height !== h) { this.nCv.width = w; this.nCv.height = h; }
+    this.nCtx.drawImage(src, rx, ry, rw, rh, 0, 0, w, h);
+    return edgeSharpness(toGray(this.nCtx.getImageData(0, 0, w, h).data, w * h), w, h);
   }
 
   size(src) { return src.videoWidth ? [src.videoWidth, src.videoHeight] : [src.width, src.height]; }
@@ -1083,12 +1175,22 @@ export class ScreenCam {
     return !!pa && bottomFill(pa.cls) > 0.6;
   }
 
-  process(t) {
+  /** canSkip: bu kare bulanıksa işlemeden dön (false), sonraki kare denensin */
+  process(t, canSkip = false) {
     const tMeas = t - this.lag;
     const locked = !!(this.lock && t - this.lock.t < 0.6);
     const V = this.video;
     this.vw = V.videoWidth; this.vh = V.videoHeight;
     const src = this.rot ? drawRotated(V, this.rot, this.rCv, this.rCtx) : V;
+    // titreşim: hareket bulanıklığı kareden kareye değişir. Kilit tazeyken net karelerin
+    // keskinliği izlenir; belirgin bulanık kare atlanır (rakam okunamaz, okuma takılırdı)
+    const sh = locked ? this.sharpness(src) : null;
+    if (sh != null) {
+      // kayan tepe: net karelere hızla, bulanıklara yavaşça yaklaşır
+      const blurry = this.sharpRef > 0 && sh < 0.75 * this.sharpRef;
+      this.sharpRef += (sh - this.sharpRef) * (sh > this.sharpRef ? 0.3 : 0.02);
+      if (blurry && canSkip) return false;
+    }
     let a = this.detect(src, t);
     if (a) {
       // eğim: 2+ rakamdan ölçülür ve kareler boyunca yumuşatılır; tek rakamda önceki korunur
@@ -1187,13 +1289,18 @@ export class ScreenCam {
     // yakalamak beklenirse okuma 1-1,5 sn geride kalıyordu.
     const dv = prev ? Math.abs(res.value - prev.value) : 99;
     const cont = prev && !weak && dt < 1.5 && res.conf >= (dv === 0 ? 0.5 : 0.65) && dv <= 1.5 + 16 * dt;
-    // değilse aynı sayı iki karede üst üste okunmalı (yanlış okumayı eler); doğrulanmamışsa üç
-    if (!cont && (!this.pending || this.pending.value !== res.value)) {
-      this.pending = { value: res.value, n: 1 };
+    // değilse aynı sayı iki karede üst üste okunmalı (yanlış okumayı eler); doğrulanmamışsa üç.
+    // Okuma bir süre kesildikten sonra sert gazda/frende sayı her karede değişir: iki ardışık net
+    // okuma birbirinin akla yatkın devamıysa (72 → 75, 0,3 sn) o da kabul (yoksa okuma takılırdı)
+    const q = this.pending, pt = q ? tMeas - q.t : 9;
+    const pair = !cont && q && !weak && !q.weak && q.value !== res.value && res.conf >= 0.65 && q.conf >= 0.65 &&
+      pt > 0 && pt < 1 && Math.abs(res.value - q.value) <= 1.5 + 16 * pt;
+    if (!cont && !pair && (!q || q.value !== res.value)) {
+      this.pending = { value: res.value, n: 1, t: tMeas, conf: res.conf, weak };
       return;
     }
-    if (cont) this.pending = { value: res.value, n: 2 };
-    else this.pending.n++;
+    if (cont || pair) this.pending = { value: res.value, n: 2, t: tMeas, conf: res.conf, weak };
+    else { q.n++; q.t = tMeas; q.conf = res.conf; }
     if (weak && this.pending.n < 3) return;
     // fiziksel olarak imkansız sıçramaları ele (en fazla ~1,1 g)
     if (prev && dt < 2 && Math.abs(res.value - prev.value) > 3 + 40 * dt && this.pending.n < 4) return;

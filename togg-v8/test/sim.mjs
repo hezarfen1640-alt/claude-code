@@ -3,7 +3,7 @@ import { SPEC, simulateAccel, estimateLoad, ringLoad, VirtualEngine, maxTractive
 import { SpeedFusion, AxisLearner } from '../js/fusion.js';
 import { EngineDSP, RealVoice } from '../js/engine-dsp.js';
 import { CalibrationBot, ArcScale, AccelBot } from '../js/bot.js';
-import { decideGlyph, clampG, DEFAULT_G, readNumber, glyphVector, glyphVariants, powerArc, pickSpeed, rankGroups, rotPoint, unrotPoint, localBinary, components, digitGroups, resample, anchorFrom, dialFromAnchor, plausibleRead, relativeDial, refineCircle, toGray } from '../js/screencam.js';
+import { decideGlyph, clampG, DEFAULT_G, readNumber, glyphVector, glyphVariants, powerArc, pickSpeed, rankGroups, rotPoint, unrotPoint, localBinary, components, digitGroups, resample, anchorFrom, dialFromAnchor, plausibleRead, relativeDial, refineCircle, toGray, edgeSharpness, mainBackCamera } from '../js/screencam.js';
 import { ENGINES, engineById, firingHz } from '../js/engines.js';
 import { HandheldFusion, GpsAccel } from '../js/handheld.js';
 import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
@@ -379,6 +379,57 @@ const check = (name, ok, info) => {
     const wrong = acc.filter(([t, v]) => Math.abs(v - tv(t)) > 2).length;
     check('kamera: hızlı değişimde okuma gecikmesiz', worst <= 1 && wrong === 0, `5 kare/sn, ~4 km/s/sn: kabul edilen hız en çok ${worst} km/s geride, yanlış okuma kabul ${wrong}`);
   }
+  // titreşimde okuma 1,5 sn'den uzun kesildikten sonra sert gaz (~11 km/s/sn, 3 kare/sn):
+  // sayı her karede değişir; iki ardışık tutarlı net okuma kabul edilir (eskiden 4 sn takılıyordu)
+  {
+    const { ScreenCam } = await import('../js/screencam.js');
+    const me = { pending: null, last: { speed: { value: 72, t: 0, conf: 1 } }, lag: 0, onSpeed() {} };
+    const acc = [];
+    me.onSpeed = (v, t) => acc.push([t, v]);
+    const tv = (t) => Math.round(72 + 11 * (t - 2));
+    for (let i = 0; i < 8; i++) { const t = 2 + i * 0.33; ScreenCam.prototype.acceptSpeed.call(me, { value: tv(t), conf: 0.9 }, t, false); }
+    const first = acc.length ? acc[0][0] - 2 : 99;
+    // yanlış okumalar: tek bir saçma sayı, birbirini tutmayan iki sayı, düşük güvenli çift kabul edilmez
+    const m2 = { pending: null, last: { speed: { value: 72, t: 0, conf: 1 } }, lag: 0, onSpeed() {} };
+    const bad = [];
+    m2.onSpeed = (v) => bad.push(v);
+    const seq = [[2, 12, 0.9], [2.3, 31, 0.9], [2.6, 75, 0.5], [2.9, 77, 0.5], [3.2, 18, 0.9], [3.5, 72, 0.9]];
+    for (const [t, v, c] of seq) ScreenCam.prototype.acceptSpeed.call(m2, { value: v, conf: c }, t, false);
+    check('kamera: kesintiden sonra sert gazda takılmaz', first < 0.4 && acc.every(([t, v]) => Math.abs(v - tv(t)) <= 1) && bad.length === 0,
+      `ilk kabul ${first.toFixed(2)} sn, ${acc.length}/8 kabul · yanlış okuma dizisinden kabul edilen: ${bad.join(',') || 'yok'}`);
+  }
+  // netlik: hareket bulanıklığı (yatay ya da dikey) netlik ölçüsünü belirgin düşürür, ışık düşürmez
+  {
+    const W = 96, H = 38, img = new Float32Array(W * H);
+    // iki rakam benzeri şekil: dikey ve yatay çubuklar
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const inA = x >= 20 && x < 44 && y >= 7 && y < 31 && !(x >= 26 && x < 38 && y >= 12 && y < 26);
+      const inB = (x >= 56 && x < 62 && y >= 7 && y < 31) || (x >= 56 && x < 78 && y >= 16 && y < 21);
+      img[y * W + x] = inA || inB ? 230 : 25;
+    }
+    const blur = (src, dx, dy, L) => {
+      const o = new Float32Array(W * H);
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        let s = 0, n = 0;
+        for (let k = -L; k <= L; k++) { const X = Math.min(W - 1, Math.max(0, x + k * dx)), Y = Math.min(H - 1, Math.max(0, y + k * dy)); s += src[Y * W + X]; n++; }
+        o[y * W + x] = s / n;
+      }
+      return o;
+    };
+    const s0 = edgeSharpness(img, W, H), sh = edgeSharpness(blur(img, 1, 0, 3), W, H), sv = edgeSharpness(blur(img, 0, 1, 3), W, H);
+    const dim = edgeSharpness(img.map((v) => v * 0.5), W, H), flat = edgeSharpness(new Float32Array(W * H).fill(120), W, H);
+    check('kamera: bulanık kare ayırt edilir', sh < 0.75 * s0 && sv < 0.75 * s0 && Math.abs(dim / s0 - 1) < 0.15 && flat === null,
+      `net ${s0.toFixed(2)}, yatay bulanık ${sh.toFixed(2)}, dikey bulanık ${sv.toFixed(2)}, yarı ışık ${dim.toFixed(2)}`);
+  }
+  // ana arka kamera (optik sabitleme): geniş açı/tele değil
+  {
+    const dv = (id, label) => ({ kind: 'videoinput', deviceId: id, label });
+    const a = mainBackCamera([dv('f', 'camera2 1, facing front'), dv('u', 'camera2 2, facing back'), dv('m', 'camera2 0, facing back')], 'u');
+    const i = mainBackCamera([dv('uw', 'Back Ultra Wide Camera'), dv('t', 'Back Telephoto Camera'), dv('b', 'Back Camera'), dv('d', 'Back Dual Wide Camera')], 'd');
+    const one = mainBackCamera([dv('x', 'camera2 0, facing back'), dv('f', 'camera2 1, facing front')], 'x');
+    const none = mainBackCamera([dv('a', ''), dv('b', '')], 'a');
+    check('kamera: ana arka kamera seçilir', a === 'm' && i === 'b' && one === null && none === null, `Android ${a}, iOS ${i}, tek ${one}, etiketsiz ${none}`);
+  }
 
   // Telefon serbest: aynı ekran (solda hız yayı + rakam, sağda güç halkası + batarya yüzdesi)
   // farklı uzaklık, konum ve eğimle. Hız her karede tüm görüntüde aranır; aynı boydaki
@@ -533,6 +584,18 @@ const check = (name, ok, info) => {
   const g = run((t) => (t < 2 ? 0 : 2.5), 4, 50 / 3.6).out.filter((o) => o.t > 2.6 && o.est != null);
   const gErr = g.reduce((s, o) => s + Math.abs(o.est - o.a), 0) / g.length;
   check('ivme botu: gaz ivmesini izleme', gErr < 0.5, `2,5 m/s² hızlanmada ortalama hata ${gErr.toFixed(2)} m/s²`);
+  // yavaş telefon: kamera hızı 0,3 sn'de bir; ivme yine çıkmalı (eskiden 0,5 sn pencerede 3 nokta yoktu)
+  {
+    const sb = new AccelBot();
+    const got = [];
+    for (let i = 0; i < 12; i++) {
+      const t = i * 0.3, v = 20 + 3 * Math.max(0, t - 0.6);
+      sb.speed(t, Math.round(v * 3.6) / 3.6);
+      if (t >= 1.8) got.push(sb.accel(t + 0.1));
+    }
+    const ok = got.every((a) => a != null && Math.abs(a - 3) < 0.8);
+    check('ivme botu: seyrek kamera okumasında da ivme', ok, `0,3 sn aralık, 3 m/s²: ${got.map((a) => (a == null ? '-' : a.toFixed(1))).join(' ')}`);
+  }
 
   // d) halka -> kütle başına güç bağını yolda öğrenme
   const bot = new AccelBot();

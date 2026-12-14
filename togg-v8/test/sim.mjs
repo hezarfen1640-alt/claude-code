@@ -1004,8 +1004,16 @@ function gpsHandRun({ SHAKE = 1, seed = 3, sigG = 0.15, outl = true, T = 40, imu
     maxRate = Math.max(maxRate, (r.rpm - prev) * 60); prev = r.rpm;
     if (t90 == null && r.rpm - r0 > 0.9 * (tgt.rpm - r0)) t90 = i / 60;
   }
-  check('gaz: yumuşak ama gecikmesiz geçiş', maxRate <= 6100 && t90 > 0.25 && t90 < 0.8,
-    `${Math.round(r0)} → ${Math.round(tgt.rpm)} dev/dk, %90'a ${t90 && t90.toFixed(2)} sn, en hızlı ${Math.round(maxRate)} dev/dk/sn`);
+  // ayak kalkınca (frene geçiş): ses hemen kesilir, devir hemen düşmeye başlar
+  const rA = e.rpm, lA = e.audioLoad, lo = (() => { const q = new VirtualEngine(engineById('v8')); let r; for (let i = 0; i < 600; i++) r = q.update(1 / 60, 40, 0); return r.rpm; })();
+  let s90 = null, r50 = null;
+  for (let i = 1; i <= 120; i++) {
+    const r = e.update(1 / 60, 40, -0.2);
+    if (s90 == null && r.load < 0.1 * lA) s90 = i / 60;
+    if (r50 == null && rA - r.rpm > 0.5 * (rA - lo)) r50 = i / 60;
+  }
+  check('gaz: sürücüyle eş zamanlı, ani sıçrama yok', maxRate <= 8100 && t90 > 0.15 && t90 < 0.45 && s90 < 0.15 && r50 < 0.3,
+    `bas: ${Math.round(r0)} → ${Math.round(tgt.rpm)} dev/dk, %90'a ${t90 && t90.toFixed(2)} sn, en hızlı ${Math.round(maxRate)} dev/dk/sn · bırak: ses %90 ${s90 && s90.toFixed(2)} sn, devir yarıya ${r50 && r50.toFixed(2)} sn`);
 }
 
 console.log(fails ? `\n${fails} test başarısız` : '\nTüm testler geçti');

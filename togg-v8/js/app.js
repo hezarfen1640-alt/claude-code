@@ -265,7 +265,14 @@ const cam = new ScreenCam({
   },
   onPower(powDeg, regDeg, tMeas, battery) {
     const C = S.cam;
-    C.powT = now(); C.pow = powDeg; C.reg = regDeg;
+    // tek karelik yanlış okuma (frende bir an GÜÇ, gazda bir an boş) sesi zıplatmasın: son 3
+    // okumanın medyanı (işaretli: GÜÇ +, ŞARJ −). Gerçek değişim yalnız 1 kare gecikir.
+    const tn0 = now();
+    if (tn0 - C.powT > 0.5) C.rh = [];
+    C.rh = (C.rh || []).concat(powDeg > 0 ? powDeg : -regDeg).slice(-3);
+    const med = C.rh.length < 3 ? C.rh[C.rh.length - 1] : C.rh.slice().sort((a, b) => a - b)[1];
+    powDeg = Math.max(0, med); regDeg = Math.max(0, -med);
+    C.powT = tn0; C.pow = powDeg; C.reg = regDeg;
     // batarya yüzdesi yavaş değişir: kısa okuma hatalarını süz
     if (battery != null) C.bat = C.bat == null || Math.abs(battery - C.bat) > 0.15 ? battery : C.bat + (battery - C.bat) * 0.2;
     const v = fusion.v;
@@ -606,7 +613,7 @@ function tick() {
   lastT = t;
   const imuLive = t - S.imuT < 0.5;
 
-  let load = 0, kmh = 0;
+  let load = 0, kmh = 0, sure = false;   // sure: gaz doğrudan pedaldan/halkadan (tahmin değil)
   if (S.mode === 'garage') {
     const thr = S.running ? S.thr : 0;
     const a = simulateAccel(thr, S.gv);
@@ -614,7 +621,7 @@ function tick() {
     kmh = S.gv * 3.6;
     // gaz yokken tek pedal rejen: negatif gaz gerçek fren kuvvetinden (kadranda ŞARJ, patlamalar)
     load = thr > 0.02 ? thr : a < -0.3 ? Math.max(-1, estimateLoad(a, S.gv)) : 0;
-    S.aLong = a; S.src = 'garaj';
+    S.aLong = a; S.src = 'garaj'; sure = true;
   } else {
     // ivmeölçer ancak ileri ekseni öğrenildiyse (telefon tutucuda, GPS'le) güvenilir. Telefon
     // elde ve kamera Togg'a tutuluyorsa el hareketi "gaz/fren" sanılır: o zaman Togg'un
@@ -655,7 +662,7 @@ function tick() {
     const C = S.cam, ringAge = t - C.powT;
     if (ringAge < 0.8) {
       load = ringLoad(C.pow > 1.5 ? arcPow.frac(C.pow) : 0, C.reg > 1.5 ? arcReg.frac(C.reg) : 0, v);
-      S.src += '+halka';
+      S.src += '+halka'; sure = true;
     } else if (ringAge < 2.5 && C.pow < 2) {
       // halka kısa süre önce gaz yok diyordu: ivme tahminine yalnız belirgin ivmede ve sınırlı güven
       load = Math.min(load, aLong > 1.2 ? 0.25 : 0.02);
@@ -669,8 +676,10 @@ function tick() {
   }
   if (!S.running) load = 0; // motor kapalı: gaz yemez
 
-  // gaz geçişleri yumuşak ama gecikmesiz (~0,2 sn'de yarısı); ne kadar gaz olduğu halkadan gelir
-  const kl = 1 - Math.exp(-dt / (load > S.load ? 0.12 : 0.35));
+  // Gaz pedaldan/halkadan biliniyorsa sürücüyle eş zamanlı: basınca ~0,05 sn'de yarısı, bırakınca/
+  // frende ~0,04 sn'de yarısı (gerçek arabada ayak kalkınca ses hemen değişir). Yalnız hız
+  // değişiminden tahmin ediliyorsa (halka görünmüyor) gürültülüdür: daha yumuşak süzülür.
+  const kl = 1 - Math.exp(-dt / (sure ? (load > S.load ? 0.07 : 0.06) : load > S.load ? 0.12 : 0.35));
   S.load += (load - S.load) * kl;
   S.kmh = kmh;
 

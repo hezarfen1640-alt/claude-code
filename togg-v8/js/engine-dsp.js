@@ -92,17 +92,34 @@ class Pipe {
  */
 const HANN = new Float32Array(1025).map((_, i) => 0.5 + 0.5 * Math.cos((Math.PI * i) / 1024));
 export class RealVoice {
-  constructor(data, marks, srcRpm, sr = 48000, lvlRpm = srcRpm) {
+  /**
+   * Tek devirli banka (rpms yok): rölanti darbeleri her devre gerilir (eski yöntem).
+   * Çok devirli banka (rpms: işaret başına devir, phases: çevrim başına ateşleme): her an hedef
+   * devre en yakın bölgedeki gerçek ateşlemeler kayıttaki sırasıyla çalınır, en çok ±%6 ölçeklenir;
+   * bölge değişirken aynı ateşleme fazına atlanır (V8 homurtusu bozulmaz).
+   */
+  constructor(data, marks, srcRpm, sr = 48000, lvlRpm = srcRpm, rpms = null, phases = 1) {
     this.d = data; this.m = marks; this.srcRpm = srcRpm;
     this.lvlK = srcRpm / lvlRpm;   // kaynağın kendi seviyesi bu devirde (rölanti)
+    this.rpms = rpms && rpms.length === marks.length ? rpms : null;
+    this.P = Math.max(1, phases | 0);
     this.j = 1; this.next = 0;
     this.g = [];         // etkin taneler {c, f, L, R, t, a, b}
     this.maxOv = 12;     // en fazla üst üste tane (yüksek devirde tane kısalır)
     this.gainJ = 1;      // sonraki tanelere uygulanacak şiddet (burble/kesici)
     this.jit = 0.08;     // yanmadan yanmaya rastgele fark
+    // seviye referansı: tek devirlide tüm kayıt, çok devirlide en düşük devir bölgesi (rölanti tarafı)
+    let a0 = marks[0], a1 = marks[marks.length - 1];
+    if (this.rpms) {
+      const N = marks.length;
+      this.ord = Array.from({ length: N - 2 }, (_, i) => i + 1).sort((p, q) => this.rpms[p] - this.rpms[q]);
+      this.rMin = this.rpms[this.ord[0]]; this.rMax = this.rpms[this.ord[this.ord.length - 1]];
+      const low = this.ord.filter((k) => this.rpms[k] < this.rMin * 1.1);
+      a0 = Math.min(...low.map((k) => marks[k])); a1 = Math.max(...low.map((k) => marks[k + 1]));
+    }
     let e = 0;
-    for (let i = marks[0]; i < marks[marks.length - 1]; i++) e += data[i] * data[i];
-    this.ref = e / Math.max(1, marks[marks.length - 1] - marks[0]);
+    for (let i = Math.floor(a0); i < a1; i++) e += data[i] * data[i];
+    this.ref = e / Math.max(1, a1 - a0);
     this.pw = this.ref; this.agc = 1;
     this.kPw = 1 - Math.exp(-1 / (sr * 0.12));
     this.kAgc = 1 - Math.exp(-1 / (sr * 0.05));
@@ -110,15 +127,45 @@ export class RealVoice {
     this.kDc = Math.exp((-2 * Math.PI * 25) / sr); this.x1 = this.y1 = this.x2 = this.y2 = 0;
     this.Tm = (marks[marks.length - 1] - marks[0]) / (marks.length - 1);
   }
+  /** Hedef devre yakın, aynı ateşleme fazında rastgele bir işaret (çok devirli banka) */
+  pick(rpm, ph) {
+    const o = this.ord, R = this.rpms;
+    let lo = 0, hi = o.length - 1;
+    while (lo < hi) { const md = (lo + hi) >> 1; if (R[o[md]] < rpm) lo = md + 1; else hi = md; }
+    const c = [];
+    for (let k = Math.max(0, lo - 40); k < Math.min(o.length, lo + 40); k++) {
+      const q = o[k];
+      if (q % this.P === ph && Math.abs(R[q] - rpm) <= 0.03 * rpm + 15) c.push(q);
+    }
+    if (c.length) return c[Math.floor(Math.random() * c.length)];
+    let best = o[Math.min(lo, o.length - 1)];
+    for (let k = Math.max(0, lo - 40); k < Math.min(o.length, lo + 40); k++) {
+      const q = o[k];
+      if (q % this.P === ph && Math.abs(R[q] - rpm) < Math.abs(R[best] - rpm)) best = q;
+    }
+    return best;
+  }
+
   sample(rpm) {
     const m = this.m, N = m.length;
     if (--this.next <= 0) {
-      if (++this.j >= N - 1) this.j = 1 + Math.floor(Math.random() * (N / 2));
-      const j = this.j, T = m[j + 1] - m[j], Tp = m[j] - m[j - 1];
+      let To;
       const r = (this.r = Math.max(0.15, rpm / this.srcRpm));
-      // rölantideki doğal düzensizlik (lope) düşük devirde korunur; devir arttıkça krank hızı
-      // düzgünleşir, ateşleme aralıkları eşitlenir (aksi halde yüksek devirde uğultu olur)
-      const To = (this.Tm + (T - this.Tm) * Math.max(0, 1 - (r - 1) / 1.5)) / r;
+      if (this.rpms) {
+        // çok devirli: sıradaki ateşleme hedefe yakınsa onu çal, değilse aynı fazda yakın bölgeye atla
+        const tgt = Math.min(this.rMax, Math.max(this.rMin, rpm));
+        let j = this.j + 1;
+        if (j >= N - 1 || Math.abs(this.rpms[j] - tgt) > 0.06 * tgt) j = this.pick(tgt, j % this.P);
+        this.j = j;
+        To = (m[j + 1] - m[j]) * (this.rpms[j] / Math.max(50, rpm));
+      } else {
+        if (++this.j >= N - 1) this.j = 1 + Math.floor(Math.random() * (N / 2));
+        const T = m[this.j + 1] - m[this.j];
+        // rölantideki doğal düzensizlik (lope) düşük devirde korunur; devir arttıkça krank hızı
+        // düzgünleşir, ateşleme aralıkları eşitlenir (aksi halde yüksek devirde uğultu olur)
+        To = (this.Tm + (T - this.Tm) * Math.max(0, 1 - (r - 1) / 1.5)) / r;
+      }
+      const j = this.j, T = m[j + 1] - m[j], Tp = m[j] - m[j - 1];
       const cap = 0.5 * this.maxOv * To;
       // tane başlangıcı kesirli: ateşleme anı örnek ızgarasına yuvarlanmasın
       if (this.g.length < this.maxOv + 4) {
@@ -215,7 +262,7 @@ export class EngineDSP {
     if (prof.type === 'jet') { this.jet = new JetVoice(sr, prof); return; }
     this.jet = null;
     const bk = this.banks[prof.id];
-    this.real = bk ? new RealVoice(bk.data, bk.marks, bk.rpm || prof.idle, sr, prof.idle) : null;
+    this.real = bk ? new RealVoice(bk.data, bk.marks, bk.rpm || prof.idle, sr, prof.idle, bk.rpms, bk.phases) : null;
     this.head = prof.heads.map(([d, fb, dm]) => new Pipe(sr, d, fb, dm));
     this.pipe = prof.pipes.map(([d, fb, dm]) => new Pipe(sr, d, fb, dm));
     this.body = prof.body.map(([f, q, db]) => new Biquad().peak(sr, f, q, db));

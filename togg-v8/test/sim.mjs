@@ -639,7 +639,19 @@ const check = (name, ok, info) => {
       if (t >= 1.8) got.push(sb.accel(t + 0.1));
     }
     const ok = got.every((a) => a != null && Math.abs(a - 3) < 0.8);
-    check('ivme botu: seyrek kamera okumasında da ivme', ok, `0,3 sn aralık, 3 m/s²: ${got.map((a) => (a == null ? '-' : a.toFixed(1))).join(' ')}`);
+    // daha da seyrek (titreşimde kare atlama, yavaş telefon): ivme yine çıkmalı. Çıkmazsa gaz
+    // GPS ivmesine düşüyordu, o da ~1,7 sn geriden gelir (video 3: gaz geç ve birden geliyordu)
+    const sparse = [0.6, 0.8].map((iv) => {
+      const b2 = new AccelBot(), out = [];
+      for (let i = 0; i < Math.round(8 / iv); i++) {
+        const t = i * iv, v = 20 + 3 * Math.max(0, t - 1);
+        b2.speed(t, Math.round(v * 3.6) / 3.6);
+        if (t >= 4) for (let s = 0; s < iv - 1e-6; s += 0.1) out.push(b2.accel(t + s));
+      }
+      return out;
+    });
+    const okS = sparse.every((o) => o.every((a) => a != null && Math.abs(a - 3) < 0.8));
+    check('ivme botu: seyrek kamera okumasında da ivme', ok && okS, `0,3 sn aralık, 3 m/s²: ${got.map((a) => (a == null ? '-' : a.toFixed(1))).join(' ')} · 0,6 / 0,8 sn aralıkta ivmesiz an ${sparse.map((o) => o.filter((a) => a == null).length + '/' + o.length).join(', ')}`);
   }
 
   // d) halka -> kütle başına güç bağını yolda öğrenme

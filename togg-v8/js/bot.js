@@ -248,7 +248,7 @@ export class AccelBot {
     const last = this.v.length ? this.v[this.v.length - 1][0] : null;
     if (last != null && t - last > 0 && t - last < 1) this.dtAvg = this.dtAvg ? this.dtAvg + (t - last - this.dtAvg) * 0.5 : t - last;
     this.v.push([t, v]);
-    while (this.v.length && t - this.v[0][0] > 2) this.v.shift();
+    while (this.v.length && t - this.v[0][0] > 2.5) this.v.shift();
     this.vNow = v;
     const win = this.window;
     const a = AccelBot.slope(this.v, t, win);
@@ -259,8 +259,10 @@ export class AccelBot {
     if (x != null && v > 3) this.fit([x[0], x[1], 1], this.meas * Math.max(v - this.meas * win / 2, 0.5));
   }
 
-  /** Eğim penceresi (sn): okuma sıklığına göre 0,5–1 sn */
-  get window() { return Math.min(1, Math.max(this.win, 2.2 * (this.dtAvg || 0))); }
+  /** Eğim penceresi (sn): okuma sıklığına göre 0,5–2 sn. Seyrek okumada (titreşimde kare atlama,
+   *  yavaş telefon) pencere 3 okumayı kapsayacak kadar uzar: ivme yine çıkar. Çıkmazsa gaz GPS
+   *  ivmesine düşüyordu, o ~1,7 sn geriden gelir (video 3: gaz geç ve birden geliyordu) */
+  get window() { return Math.min(2, Math.max(this.win, 2.2 * (this.dtAvg || 0))); }
 
   /** Halka açısı: GÜÇ derece (+) ya da ŞARJ derece (−) */
   ring(t, deg) {
